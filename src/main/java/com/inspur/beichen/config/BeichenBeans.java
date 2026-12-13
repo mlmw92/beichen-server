@@ -1,8 +1,11 @@
 package com.inspur.beichen.config;
 
+import com.inspur.beichen.alert.RuleStore;
 import com.inspur.beichen.audit.AuditFilter;
 import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
+import com.inspur.beichen.configdoc.ConfigDocumentPersister;
+import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.auth.AuthService;
 import com.inspur.beichen.auth.TokenService;
 import com.inspur.beichen.log.VictoriaLogsClient;
@@ -105,6 +108,14 @@ public class BeichenBeans {
     public VmQueryClient vmQueryClient(LegacyConfig cfg) {
         return new VmQueryClient(cfg.tsdb().queryAddr(), cfg.tsdb().queryPath(),
                 cfg.tsdb().queryRangePath(), cfg.tsdb().queryTimeout());
+    }
+
+    /** 告警规则存 config_documents（明文 YAML），与 Go 版共用命名空间。 */
+    @Bean
+    public RuleStore ruleStore(ConfigDocumentStore documents) {
+        return new RuleStore(
+                new ConfigDocumentPersister(documents, RuleStore.NAMESPACE, null, "yaml"),
+                new ConfigDocumentPersister(documents, RuleStore.SEED_NAMESPACE, null, "yaml"));
     }
 
     @Bean

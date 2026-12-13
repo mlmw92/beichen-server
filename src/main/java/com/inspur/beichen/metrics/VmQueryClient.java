@@ -46,6 +46,13 @@ public class VmQueryClient {
         return getSeries(queryUrl, params, "value");
     }
 
+    /** 直接执行 PromQL/MetricsQL 表达式（告警规则试运行与校验）。 */
+    public List<Series> queryExpr(String expr) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("query", expr);
+        return getSeries(queryUrl, params, "value");
+    }
+
     private List<Series> getSeries(String url, Map<String, String> params, String valueField) {
         try {
             String query = params.entrySet().stream()
