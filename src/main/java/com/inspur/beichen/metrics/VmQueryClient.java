@@ -53,6 +53,28 @@ public class VmQueryClient {
         return getSeries(queryUrl, params, "value");
     }
 
+    /**
+     * 在指定回看窗口内取每个序列的原始样本（range vector 即时查询）。
+     * 告警事件是稀疏样本，普通即时查询的默认回看窗口会漏掉较早的事件。
+     */
+    public List<Series> queryLookback(String node, String metric, Map<String, String> labels,
+                                      Duration lookback) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("query", promql(node, metric, labels) + "[" + promDuration(lookback) + "]");
+        return getSeries(queryUrl, params, "values");
+    }
+
+    private static String promDuration(Duration d) {
+        long seconds = Math.max(1, d.toSeconds());
+        if (seconds % 3600 == 0) {
+            return (seconds / 3600) + "h";
+        }
+        if (seconds % 60 == 0) {
+            return (seconds / 60) + "m";
+        }
+        return seconds + "s";
+    }
+
     private List<Series> getSeries(String url, Map<String, String> params, String valueField) {
         try {
             String query = params.entrySet().stream()

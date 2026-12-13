@@ -1,6 +1,8 @@
 package com.inspur.beichen.config;
 
+import com.inspur.beichen.alert.AlertEventStore;
 import com.inspur.beichen.alert.RuleStore;
+import com.inspur.beichen.alert.ThresholdEvaluator;
 import com.inspur.beichen.audit.AuditFilter;
 import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
@@ -11,6 +13,7 @@ import com.inspur.beichen.auth.TokenService;
 import com.inspur.beichen.log.VictoriaLogsClient;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.metrics.VmQueryClient;
+import com.inspur.beichen.node.NodeRegistry;
 import com.inspur.beichen.web.BodyLimitFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -116,6 +119,17 @@ public class BeichenBeans {
         return new RuleStore(
                 new ConfigDocumentPersister(documents, RuleStore.NAMESPACE, null, "yaml"),
                 new ConfigDocumentPersister(documents, RuleStore.SEED_NAMESPACE, null, "yaml"));
+    }
+
+    @Bean
+    public AlertEventStore alertEventStore(RemoteWriteClient writer, VmQueryClient vm) {
+        return new AlertEventStore(writer, vm);
+    }
+
+    @Bean
+    public ThresholdEvaluator thresholdEvaluator(RuleStore rules, NodeRegistry nodes,
+                                                 VmQueryClient vm, AlertEventStore events) {
+        return new ThresholdEvaluator(rules, nodes, vm, events, System::currentTimeMillis);
     }
 
     @Bean

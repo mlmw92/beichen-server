@@ -1,0 +1,229 @@
+package com.inspur.beichen.alert;
+
+import com.inspur.beichen.configdoc.ConfigDocumentPersister;
+import com.inspur.beichen.ingest.ReportPayload;
+import com.inspur.beichen.metrics.Point;
+import com.inspur.beichen.metrics.RemoteWriteClient;
+import com.inspur.beichen.metrics.Series;
+import com.inspur.beichen.metrics.VmQueryClient;
+import com.inspur.beichen.node.Node;
+import com.inspur.beichen.node.NodeRegistry;
+import com.inspur.beichen.node.NodeStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * 阈值告警评估：条件持续 For 时长后触发，条件消失后恢复；
+ * 作用分组/范围、静默、周期静默与停用规则都不产生事件。
+ */
+class ThresholdEvaluatorTest {
+
+    private final AtomicLong clock = new AtomicLong(1_700_000_000_000L);
+    private final RuleStoreTest.FakeStore rulesDoc = new RuleStoreTest.FakeStore();
+    private final RuleStoreTest.FakeStore seedDoc = new RuleStoreTest.FakeStore();
+    private final FakeVm vm = new FakeVm();
+    private final RecordingStore events = new RecordingStore();
+    private final NodeRegistry nodes = new NodeRegistry(new MemoryNodeStore());
+    private RuleStore rules;
+    private ThresholdEvaluator evaluator;
+
+    @BeforeEach
+    void setUp() {
+        new ConfigDocumentPersister(rulesDoc, RuleStore.NAMESPACE, null, "yaml")
+                .save("[]".getBytes(StandardCharsets.UTF_8), "test");
+        new ConfigDocumentPersister(seedDoc, RuleStore.SEED_NAMESPACE, null, "yaml")
+                .save("- 安全事件\n".getBytes(StandardCharsets.UTF_8), "test");
+        rules = new RuleStore(
+                new ConfigDocumentPersister(rulesDoc, RuleStore.NAMESPACE, null, "yaml"),
+                new ConfigDocumentPersister(seedDoc, RuleStore.SEED_NAMESPACE, null, "yaml"),
+                clock::get);
+        registerNode("n1", "prod", "10.0.0.1");
+        evaluator = new ThresholdEvaluator(rules, nodes, vm, events, clock::get);
+    }
+
+    private void registerNode(String hostname, String group, String ip) {
+        ReportPayload p = new ReportPayload();
+        p.node = hostname;
+        p.group = group;
+        p.ip = ip;
+        nodes.register(p);
+    }
+
+    private AlertRule createRule(AlertRule.Builder builder) {
+        return rules.create(builder.name("CPU 高").severity("warning").metric("cpu_usage")
+                .operator(">").threshold(90).forDuration("5m").scope("all").enabled(true).build());
+    }
+
+    private void sample(String metric, double value) {
+        vm.samples.put(metric, List.of(new Series(new LinkedHashMap<>(), List.of(new Point(clock.get(), value)))));
+    }
+
+    @Test
+    void firesOnlyAfterForDuration() {
+        createRule(AlertRule.builder());
+        sample("cpu_usage", 95);
+
+        assertEquals(0, evaluator.evaluateOnce(), "刚满足条件时只进入 pending");
+        clock.addAndGet(4 * 60_000);
+        assertEquals(0, evaluator.evaluateOnce(), "未满 5 分钟不触发");
+        clock.addAndGet(60_000);
+        assertEquals(1, evaluator.evaluateOnce(), "满 5 分钟后触发");
+
+        AlertEvent ev = events.added.get(0);
+        assertEquals("firing", ev.state());
+        assertEquals("n1", ev.node());
+        assertEquals("10.0.0.1", ev.nodeIp());
+        assertEquals(95, ev.value());
+        assertEquals(clock.get(), ev.startsAt());
+        assertTrue(ev.message().contains("cpu_usage"));
+        assertTrue(ev.message().contains("95.00"));
+        assertTrue(ev.message().contains("阈值 90.00"));
+    }
+
+    @Test
+    void resolvesWhenConditionClears() {
+        AlertRule rule = createRule(AlertRule.builder());
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+
+        sample("cpu_usage", 80);
+        clock.addAndGet(60_000);
+        assertEquals(1, evaluator.evaluateOnce(), "条件消失产生恢复事件");
+
+        AlertEvent ev = events.added.get(1);
+        assertEquals("resolved", ev.state());
+        assertEquals(80, ev.value());
+        assertEquals(clock.get(), ev.endsAt());
+        assertTrue(ev.message().contains("已恢复"));
+    }
+
+    @Test
+    void firesPerInstance() {
+        createRule(AlertRule.builder());
+        vm.samples.put("cpu_usage", List.of(
+                new Series(new LinkedHashMap<>(Map.of("instance", "a")), List.of(new Point(clock.get(), 95))),
+                new Series(new LinkedHashMap<>(Map.of("instance", "b")), List.of(new Point(clock.get(), 96)))));
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        assertEquals(2, evaluator.evaluateOnce());
+        assertEquals(List.of("a", "b"), events.added.stream().map(AlertEvent::instance).sorted().toList());
+    }
+
+    @Test
+    void skipsRuleOutsideGroupOrScope() {
+        createRule(AlertRule.builder().group("other"));
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        assertEquals(0, evaluator.evaluateOnce());
+
+        rules.list().forEach(r -> rules.delete(r.id()));
+        rules.create(AlertRule.builder().name("CPU 高").severity("warning").metric("cpu_usage")
+                .operator(">").threshold(90).forDuration("5m").scope("specified")
+                .nodes(List.of("n2")).enabled(true).build());
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        assertEquals(0, evaluator.evaluateOnce());
+    }
+
+    @Test
+    void skipsDisabledSilencedAndQuietPeriodRules() {
+        AlertRule rule = createRule(AlertRule.builder());
+        sample("cpu_usage", 95);
+
+        rules.update(rule.withEnabled(false));
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        assertEquals(0, evaluator.evaluateOnce());
+
+        rules.update(rule.withEnabled(true).withSilence(true, 0L));
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        assertEquals(0, evaluator.evaluateOnce(), "静默未设截止时间表示一直静默");
+
+        rules.update(rule.withEnabled(true).withSilence(false, null).toBuilder()
+                .quietPeriods(List.of(new QuietPeriod(List.of(), "00:00", "23:59"))).build());
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        assertEquals(0, evaluator.evaluateOnce(), "周期静默命中时跳过评估");
+    }
+
+    @Test
+    void disablingRuleClosesFiringAlerts() {
+        AlertRule rule = createRule(AlertRule.builder());
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+        assertEquals(1, events.added.size());
+
+        rules.update(rule.withEnabled(false));
+        clock.addAndGet(60_000);
+        assertEquals(1, evaluator.evaluateOnce(), "停用规则后关闭遗留 firing");
+
+        AlertEvent ev = events.added.get(1);
+        assertEquals("resolved", ev.state());
+        assertTrue(ev.message().contains("规则已停用或删除"));
+    }
+
+    /** 只记录事件，不写时序库。 */
+    static class RecordingStore extends AlertEventStore {
+        final List<AlertEvent> added = new ArrayList<>();
+
+        RecordingStore() {
+            super(new RemoteWriteClient("http://localhost:1", "/write", 1),
+                    new VmQueryClient("http://localhost:1", "/query", "/query_range", 1));
+        }
+
+        @Override
+        public void add(AlertEvent event) {
+            added.add(event);
+        }
+    }
+
+    static class FakeVm extends VmQueryClient {
+        final Map<String, List<Series>> samples = new LinkedHashMap<>();
+
+        FakeVm() {
+            super("http://localhost:1", "/api/v1/query", "/api/v1/query_range", 1);
+        }
+
+        @Override
+        public List<Series> queryInstant(String node, String metric, Map<String, String> labels) {
+            return samples.getOrDefault(metric, List.of());
+        }
+
+        @Override
+        public List<Series> queryLookback(String node, String metric, Map<String, String> labels,
+                                          Duration lookback) {
+            return samples.getOrDefault(metric, List.of());
+        }
+    }
+
+    static class MemoryNodeStore implements NodeStore {
+        @Override
+        public List<Node> loadAll() {
+            return List.of();
+        }
+
+        @Override
+        public void upsert(Node node) {
+        }
+
+        @Override
+        public void flushHeartbeats(List<Heartbeat> states) {
+        }
+    }
+}
