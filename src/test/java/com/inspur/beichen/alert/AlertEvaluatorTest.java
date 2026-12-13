@@ -212,6 +212,136 @@ class AlertEvaluatorTest {
     }
 
     @Test
+    void serviceDownFiresAndResolves() {
+        rules.create(AlertRule.builder().name("MySQL 服务离线").type("service_down").service("mysql")
+                .severity("critical").forDuration("3m").scope("all").enabled(true).build());
+        vm.lookback.put("mysql_instance_up",
+                List.of(upSample("10.0.0.10:3306", clock.get(), 0)));
+
+        assertEquals(0, evaluator.evaluateOnce());
+        clock.addAndGet(3 * 60_000);
+        // 存活指标每轮都会刷新；样本时间需落在新鲜窗口内。
+        vm.lookback.put("mysql_instance_up",
+                List.of(upSample("10.0.0.10:3306", clock.get(), 0)));
+        assertEquals(1, evaluator.evaluateOnce());
+
+        AlertEvent fired = events.added.get(0);
+        assertEquals("firing", fired.state());
+        assertEquals("10.0.0.10:3306", fired.instance());
+        assertTrue(fired.message().contains("服务离线"));
+        assertTrue(fired.message().contains("mysql_instance_up=0.00"));
+
+        vm.lookback.put("mysql_instance_up",
+                List.of(upSample("10.0.0.10:3306", clock.get(), 1)));
+        clock.addAndGet(15_000);
+        assertEquals(1, evaluator.evaluateOnce());
+        assertEquals("resolved", events.added.get(1).state());
+        assertTrue(events.added.get(1).message().contains("已恢复正常"));
+    }
+
+    @Test
+    void serviceDownUsesLatestSamplePerInstance() {
+        rules.create(AlertRule.builder().name("Redis 服务离线").type("service_down").service("redis")
+                .severity("critical").forDuration("0s").scope("all").enabled(true).build());
+        // 同一实例同时存在旧 up=0 与新 up=1：以最新样本为准，不应误报离线；
+        // 另一个实例确实离线，仍应正常触发。
+        vm.lookback.put("redis_instance_up", List.of(
+                upSample("127.0.0.1:6379", clock.get() - 1_000, 0),
+                upSample("127.0.0.1:6379", clock.get(), 1),
+                upSample("127.0.0.1:6380", clock.get(), 0)));
+
+        assertEquals(1, evaluator.evaluateOnce());
+        assertEquals("127.0.0.1:6380", events.added.get(0).instance());
+    }
+
+    private Series upSample(String instance, long timestamp, double value) {
+        Map<String, String> labels = new LinkedHashMap<>();
+        if (!instance.isEmpty()) {
+            labels.put("instance", instance);
+        }
+        return new Series(labels, List.of(new Point(timestamp, value)));
+    }
+
+    @Test
+    void roleChangeFiresOnSwitchAndResolvesWhenStable() {
+        rules.create(AlertRule.builder().name("MySQL 主从切换").type("role_change").service("mysql")
+                .severity("warning").forDuration("0s").scope("all").enabled(true).build());
+        vm.lookback.put("mysql_instance_up",
+                List.of(roleSample("10.0.0.10:3306", "PRIMARY", "cluster", clock.get())));
+
+        assertEquals(0, evaluator.evaluateOnce(), "首次采集只记录基线");
+        clock.addAndGet(15_000);
+        vm.lookback.put("mysql_instance_up",
+                List.of(roleSample("10.0.0.10:3306", "SECONDARY", "cluster", clock.get())));
+        assertEquals(1, evaluator.evaluateOnce());
+
+        AlertEvent fired = events.added.get(0);
+        assertEquals("firing", fired.state());
+        assertEquals("10.0.0.10:3306", fired.instance());
+        assertTrue(fired.message().contains("发生角色切换"));
+        assertTrue(fired.message().contains("主库(PRIMARY) -> 从库(SECONDARY)"));
+
+        clock.addAndGet(15_000);
+        vm.lookback.put("mysql_instance_up",
+                List.of(roleSample("10.0.0.10:3306", "SECONDARY", "cluster", clock.get())));
+        assertEquals(1, evaluator.evaluateOnce());
+        assertEquals("resolved", events.added.get(1).state());
+        assertTrue(events.added.get(1).message().contains("角色已稳定为 从库(SECONDARY)"));
+    }
+
+    @Test
+    void roleChangeIgnoresOtherTopology() {
+        rules.create(AlertRule.builder().name("MySQL 主从切换").type("role_change").service("mysql")
+                .topology("cluster").severity("warning").forDuration("0s").scope("all").enabled(true).build());
+        vm.lookback.put("mysql_instance_up", List.of(
+                roleSample("10.0.0.10:3306", "PRIMARY", "standalone", clock.get()),
+                roleSample("10.0.0.11:3306", "PRIMARY", "cluster", clock.get())));
+        evaluator.evaluateOnce();
+        clock.addAndGet(15_000);
+        vm.lookback.put("mysql_instance_up", List.of(
+                roleSample("10.0.0.10:3306", "SECONDARY", "standalone", clock.get()),
+                roleSample("10.0.0.11:3306", "SECONDARY", "cluster", clock.get())));
+
+        assertEquals(1, evaluator.evaluateOnce(), "拓扑不匹配的实例只更新基线，不触发");
+        assertEquals("10.0.0.11:3306", events.added.get(0).instance());
+    }
+
+    private Series roleSample(String instance, String role, String topology, long timestamp) {
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("instance", instance);
+        labels.put("role", role);
+        labels.put("topology", topology);
+        labels.put("group", "grp");
+        return new Series(labels, List.of(new Point(timestamp, 1)));
+    }
+
+    @Test
+    void clusterFaultFiresForEveryMemberAndResolvesWhenHealthy() {
+        rules.create(AlertRule.builder().name("MySQL 集群状态损坏").type("cluster_fault")
+                .service("mysql").severity("critical").forDuration("0s").scope("all").enabled(true).build());
+        vm.lookback.put("mysql_instance_up", List.of(
+                roleSample("a", "PRIMARY", "cluster", clock.get()),
+                roleSample("b", "SECONDARY", "cluster", clock.get())));
+        assertEquals(0, evaluator.evaluateOnce(), "单主一从是健康集群");
+
+        clock.addAndGet(15_000);
+        vm.lookback.put("mysql_instance_up", List.of(
+                roleSample("a", "PRIMARY", "cluster", clock.get()),
+                roleSample("b", "PRIMARY", "cluster", clock.get())));
+        assertEquals(2, evaluator.evaluateOnce(), "疑似脑裂时为每个成员触发");
+        assertTrue(events.added.get(0).message().contains("状态损坏"));
+        assertTrue(events.added.get(0).message().contains("疑似脑裂"));
+
+        clock.addAndGet(15_000);
+        vm.lookback.put("mysql_instance_up", List.of(
+                roleSample("a", "PRIMARY", "cluster", clock.get()),
+                roleSample("b", "SECONDARY", "cluster", clock.get())));
+        assertEquals(2, evaluator.evaluateOnce());
+        assertEquals("resolved", events.added.get(2).state());
+        assertTrue(events.added.get(2).message().contains("已恢复正常"));
+    }
+
+    @Test
     void promqlFiresPerSeriesAndResolvesWhenSeriesDisappears() {
         rules.create(AlertRule.builder().name("PromQL 规则").type("promql").expr("up == 0")
                 .severity("warning").forDuration("0s").scope("all").enabled(true).build());
@@ -293,6 +423,7 @@ class AlertEvaluatorTest {
 
     static class FakeVm extends VmQueryClient {
         final Map<String, List<Series>> samples = new LinkedHashMap<>();
+        final Map<String, List<Series>> lookback = new LinkedHashMap<>();
         List<Series> promql = List.of();
         RuntimeException promqlError;
 
@@ -316,6 +447,9 @@ class AlertEvaluatorTest {
         @Override
         public List<Series> queryLookback(String node, String metric, Map<String, String> labels,
                                           Duration lookback) {
+            if (this.lookback.containsKey(metric)) {
+                return this.lookback.get(metric);
+            }
             return samples.getOrDefault(metric, List.of());
         }
     }

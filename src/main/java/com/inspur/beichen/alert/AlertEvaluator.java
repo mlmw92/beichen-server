@@ -1,5 +1,6 @@
 package com.inspur.beichen.alert;
 
+import com.inspur.beichen.host.MiddlewareTypes;
 import com.inspur.beichen.metrics.Point;
 import com.inspur.beichen.metrics.Series;
 import com.inspur.beichen.metrics.VmQueryClient;
@@ -28,8 +29,9 @@ import java.util.function.LongSupplier;
  * 告警评估：每轮遍历启用规则，按类型分派到对应评估逻辑，条件持续 for 时长后触发，
  * 条件消失后恢复。
  *
- * <p>已覆盖传统阈值规则（type 为空或 threshold）、主机离线（node_offline）与
- * PromQL 规则；服务离线、主从切换、集群故障与安全事件由后续评估器补齐。</p>
+ * <p>已覆盖传统阈值规则（type 为空或 threshold）、主机离线（node_offline）、
+ * 服务离线（service_down）、主从切换（role_change）、集群故障（cluster_fault）
+ * 与 PromQL 规则；安全事件（security_event）由上报队列驱动的评估器补齐。</p>
  */
 public class AlertEvaluator {
 
@@ -38,14 +40,26 @@ public class AlertEvaluator {
     private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 单轮 PromQL 规则最多评估的序列数，防止一条宽表达式拖垮整轮评估。 */
     static final int MAX_PROMQL_SERIES = 200;
+    /** 存活指标的样本新鲜窗口（约 6 个采集周期）；窗口外的陈旧样本不参与判定。 */
+    static final long FRESH_SAMPLE_WINDOW_MS = 90_000;
 
     private static final class State {
         long aboveSince;
         boolean firing;
         AlertRule rule;
+        /** 主从切换规则：上次评估记录的 role 标签。 */
+        String lastRole;
     }
 
     private record Sample(String instance, double value) {
+    }
+
+    private record RoleSample(String instance, String role, String group, String topology,
+                              double value) {
+    }
+
+    private record GrMeta(Map<String, Boolean> modes, Map<String, List<String>> views,
+                          Map<String, Map<String, String>> states) {
     }
 
     private final RuleStore rules;
@@ -96,8 +110,11 @@ public class AlertEvaluator {
             emitted += switch (type) {
                 case "", "threshold" -> evalThreshold(rule, now);
                 case "node_offline" -> evalNodeOffline(rule, now);
+                case "service_down" -> evalServiceDown(rule, now);
+                case "role_change" -> evalRoleChange(rule, now);
+                case "cluster_fault" -> evalClusterFault(rule, now);
                 case "promql" -> evalPromql(rule, now);
-                // 服务离线、主从切换、集群故障、安全事件由后续评估器补齐。
+                // 安全事件由后续评估器补齐。
                 default -> 0;
             };
         }
@@ -175,6 +192,306 @@ public class AlertEvaluator {
             }
         }
         return emitted;
+    }
+
+    /**
+     * 服务离线规则：基于中间件存活指标（值为 0 即离线），默认 `<= 0.5`，
+     * 同一实例存在多条序列时取样本时间最新者，避免离线/恢复序列并存时反复触发。
+     */
+    private int evalServiceDown(AlertRule rule, long now) {
+        String metric = MiddlewareTypes.upMetric(rule.service());
+        String op = rule.operator() == null || rule.operator().isEmpty() ? "<=" : rule.operator();
+        double threshold = rule.threshold();
+        if ("<=".equals(op) && threshold == 0) {
+            threshold = 0.5;
+        }
+        int emitted = 0;
+        for (Node node : nodes.listHostNodes()) {
+            if (!matchesGroup(rule.group(), node.group) || !matchesScope(rule, node.hostname)) {
+                continue;
+            }
+            List<Sample> samples;
+            try {
+                samples = latestPerInstance(vm.queryLookback(node.hostname, metric, Map.of(),
+                        java.time.Duration.ofMillis(FRESH_SAMPLE_WINDOW_MS)), now);
+            } catch (RuntimeException e) {
+                LOG.warn("服务离线评估查询失败: node={}, metric={}", node.hostname, metric, e);
+                continue;
+            }
+            for (Sample sample : samples) {
+                String key = rule.id() + "|" + node.hostname + "|" + sample.instance();
+                State state = states.computeIfAbsent(key, k -> new State());
+                state.rule = rule;
+                if (compare(op, sample.value(), threshold)) {
+                    if (state.aboveSince == 0) {
+                        state.aboveSince = now;
+                    }
+                    if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
+                        state.firing = true;
+                        events.add(fireEvent(rule, node, sample.instance(), sample.value(), now,
+                                "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
+                                        + instanceLabel(sample.instance()) + " 服务离线（"
+                                        + metric + "=" + formatFloat(sample.value()) + "）"));
+                        emitted++;
+                    }
+                } else {
+                    if (state.firing) {
+                        state.firing = false;
+                        events.add(resolveEvent(rule, node, sample.instance(), sample.value(), now,
+                                "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
+                                        + instanceLabel(sample.instance()) + " 已恢复正常"));
+                        emitted++;
+                    }
+                    state.aboveSince = 0;
+                }
+            }
+        }
+        return emitted;
+    }
+
+    /**
+     * 主从切换规则：对比实例上一次评估的 role 标签，变化即触发事件型告警，
+     * 下一轮角色稳定后自动恢复；重复切换按 For 作为冷却窗口，0 表示每次都触发。
+     */
+    private int evalRoleChange(AlertRule rule, long now) {
+        String metric = MiddlewareTypes.upMetric(rule.service());
+        int emitted = 0;
+        for (Node node : nodes.listHostNodes()) {
+            if (!matchesGroup(rule.group(), node.group) || !matchesScope(rule, node.hostname)) {
+                continue;
+            }
+            List<RoleSample> samples;
+            try {
+                samples = latestRoleSamples(vm.queryLookback(node.hostname, metric, Map.of(),
+                        java.time.Duration.ofMillis(FRESH_SAMPLE_WINDOW_MS)));
+            } catch (RuntimeException e) {
+                LOG.warn("主从切换评估查询失败: node={}, metric={}", node.hostname, metric, e);
+                continue;
+            }
+            for (RoleSample sample : samples) {
+                String key = rule.id() + "|" + node.hostname + "|" + sample.instance();
+                State state = states.computeIfAbsent(key, k -> new State());
+                state.rule = rule;
+                String topology = rule.topology();
+                if (topology != null && !topology.isEmpty() && !topology.equals(sample.topology())) {
+                    // 拓扑不匹配的实例只记录基线，不参与切换判定。
+                    state.lastRole = sample.role();
+                    continue;
+                }
+                String prev = state.lastRole;
+                state.lastRole = sample.role();
+                if (prev == null || prev.isEmpty()) {
+                    continue;
+                }
+                if (!prev.equals(sample.role())) {
+                    long cooldown = parseForMillis(rule.forDuration());
+                    if (now - state.aboveSince < cooldown) {
+                        continue;
+                    }
+                    state.aboveSince = now;
+                    state.firing = true;
+                    events.add(fireEvent(rule, node, sample.instance(), 0, now,
+                            "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
+                                    + instanceLabel(sample.instance()) + " 发生角色切换："
+                                    + roleText(prev) + " -> " + roleText(sample.role())
+                                    + "（架构/拓扑=" + sample.topology() + "）"));
+                    emitted++;
+                } else if (state.firing) {
+                    state.firing = false;
+                    events.add(resolveEvent(rule, node, sample.instance(), 0, now,
+                            "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
+                                    + instanceLabel(sample.instance()) + " 角色已稳定为 "
+                                    + roleText(sample.role())));
+                    emitted++;
+                }
+            }
+        }
+        return emitted;
+    }
+
+    /**
+     * 集群故障规则：按分组聚合成员角色与 MySQL 组视图，判定无主/多主/视图分裂等故障，
+     * 并向故障集群的每个成员触发；判定实现见 {@link ClusterFault}。
+     */
+    private int evalClusterFault(AlertRule rule, long now) {
+        List<Node> visible = new ArrayList<>();
+        for (Node node : nodes.listHostNodes()) {
+            if (matchesGroup(rule.group(), node.group) && matchesScope(rule, node.hostname)) {
+                visible.add(node);
+            }
+        }
+
+        Map<String, List<ClusterFault.Member>> byGroup = new java.util.LinkedHashMap<>();
+        for (ClusterFault.Member m : loadClusterMembers(rule.service(), visible)) {
+            if (rule.topology() != null && !rule.topology().isEmpty()
+                    && !rule.topology().equals(m.topology())) {
+                continue;
+            }
+            String group = m.group() == null || m.group().isEmpty() ? m.instance() : m.group();
+            byGroup.computeIfAbsent(group, k -> new ArrayList<>()).add(m);
+        }
+
+        int emitted = 0;
+        for (Map.Entry<String, List<ClusterFault.Member>> entry : byGroup.entrySet()) {
+            String group = entry.getKey();
+            List<ClusterFault.Member> members = entry.getValue();
+            String fault = ClusterFault.classify(members);
+            for (ClusterFault.Member m : members) {
+                String key = rule.id() + "|" + m.node() + "|" + m.instance();
+                State state = states.computeIfAbsent(key, k -> new State());
+                state.rule = rule;
+                if (!fault.isEmpty()) {
+                    if (state.aboveSince == 0) {
+                        state.aboveSince = now;
+                    }
+                    if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
+                        state.firing = true;
+                        events.add(fireEvent(rule, nodeByName(m.node()), m.instance(), m.value(), now,
+                                "集群 " + group + "（" + rule.service() + "）状态损坏：" + fault
+                                        + "（实例 " + instanceLabel(m.instance()) + " 节点 " + m.node() + "）"));
+                        emitted++;
+                    }
+                } else {
+                    if (state.firing) {
+                        state.firing = false;
+                        events.add(resolveEvent(rule, nodeByName(m.node()), m.instance(), m.value(), now,
+                                "集群 " + group + "（" + rule.service() + "）已恢复正常"));
+                        emitted++;
+                    }
+                    state.aboveSince = 0;
+                }
+            }
+        }
+        return emitted;
+    }
+
+    private Node nodeByName(String hostname) {
+        return nodes.get(hostname).orElse(null);
+    }
+
+    /** 读取可见节点上的集群成员；MySQL 额外读取 GR 单主模式与组视图。 */
+    private List<ClusterFault.Member> loadClusterMembers(String service, List<Node> visible) {
+        String metric = MiddlewareTypes.upMetric(service);
+        boolean withGr = "mysql".equals(service);
+        List<ClusterFault.Member> out = new ArrayList<>();
+        for (Node node : visible) {
+            GrMeta gr = withGr ? loadGrMeta(node.hostname) : new GrMeta(Map.of(), Map.of(), Map.of());
+            List<RoleSample> samples;
+            try {
+                samples = latestRoleSamples(vm.queryLookback(node.hostname, metric, Map.of(),
+                        java.time.Duration.ofMillis(FRESH_SAMPLE_WINDOW_MS)));
+            } catch (RuntimeException e) {
+                LOG.warn("集群成员查询失败: node={}, metric={}", node.hostname, metric, e);
+                continue;
+            }
+            for (RoleSample s : samples) {
+                out.add(new ClusterFault.Member(node.hostname, s.instance(), s.group(), s.role(),
+                        s.topology(), s.value() > 0.5, s.value(), gr.modes().get(s.instance()),
+                        gr.views().get(s.instance()), gr.states().get(s.instance())));
+            }
+        }
+        return out;
+    }
+
+    /** 读取某节点上各 MySQL 实例的 GR 单主模式与最新一轮组视图。 */
+    private GrMeta loadGrMeta(String node) {
+        Map<String, Boolean> modes = new HashMap<>();
+        Map<String, List<String>> views = new HashMap<>();
+        Map<String, Map<String, String>> states = new HashMap<>();
+
+        try {
+            List<Series> series = vm.queryLookback(node, "mysql_gr_single_primary_mode", Map.of(),
+                    java.time.Duration.ofMillis(FRESH_SAMPLE_WINDOW_MS));
+            Map<String, Long> latestTs = new HashMap<>();
+            for (Series s : series) {
+                Map<String, String> labels = s.labels() == null ? Map.of() : s.labels();
+                String instance = labels.getOrDefault("instance", "");
+                Point last = newestPoint(s.points());
+                if (instance.isEmpty() || last == null) {
+                    continue;
+                }
+                Long prev = latestTs.get(instance);
+                if (prev != null && last.timestamp() <= prev) {
+                    continue;
+                }
+                latestTs.put(instance, last.timestamp());
+                modes.put(instance, last.value() > 0.5);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("读取 GR 单主模式失败: node={}", node, e);
+        }
+
+        try {
+            List<Series> series = vm.queryLookback(node, "mysql_gr_view_member", Map.of(),
+                    java.time.Duration.ofMillis(FRESH_SAMPLE_WINDOW_MS));
+            // 同一观察者一轮采集的各成员序列时间戳相同；回看窗口里可能残留上一轮成员，
+            // 只采纳该观察者最新时间戳那一轮的成员，否则会把旧成员并进来、掩盖真实分裂。
+            Map<String, Map<String, Long>> memberTs = new HashMap<>();
+            Map<String, Long> latestTs = new HashMap<>();
+            Map<String, Map<String, String>> memberState = new HashMap<>();
+            for (Series s : series) {
+                Map<String, String> labels = s.labels() == null ? Map.of() : s.labels();
+                String instance = labels.getOrDefault("instance", "");
+                String member = labels.getOrDefault("member", "");
+                Point last = newestPoint(s.points());
+                if (instance.isEmpty() || member.isEmpty() || last == null) {
+                    continue;
+                }
+                Map<String, Long> byMember = memberTs.computeIfAbsent(instance, k -> new HashMap<>());
+                Map<String, String> byState = memberState.computeIfAbsent(instance, k -> new HashMap<>());
+                Long prev = byMember.get(member);
+                if (prev == null || last.timestamp() > prev) {
+                    byMember.put(member, last.timestamp());
+                    byState.put(member, grStateText(last.value()));
+                }
+                latestTs.merge(instance, last.timestamp(), Math::max);
+            }
+            for (Map.Entry<String, Map<String, Long>> e : memberTs.entrySet()) {
+                String instance = e.getKey();
+                long latest = latestTs.getOrDefault(instance, 0L);
+                List<String> members = new ArrayList<>();
+                Map<String, String> viewStates = new HashMap<>();
+                for (Map.Entry<String, Long> me : e.getValue().entrySet()) {
+                    if (me.getValue() != latest) {
+                        continue;
+                    }
+                    members.add(me.getKey());
+                    String state = memberState.get(instance).get(me.getKey());
+                    if (state != null) {
+                        viewStates.put(me.getKey(), state);
+                    }
+                }
+                members.sort(String::compareTo);
+                views.put(instance, members);
+                states.put(instance, viewStates);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("读取 GR 组视图失败: node={}", node, e);
+        }
+
+        return new GrMeta(modes, views, states);
+    }
+
+    private static Point newestPoint(List<Point> points) {
+        Point latest = null;
+        if (points != null) {
+            for (Point p : points) {
+                if (latest == null || p.timestamp() > latest.timestamp()) {
+                    latest = p;
+                }
+            }
+        }
+        return latest;
+    }
+
+    private static String grStateText(double value) {
+        if (value >= 0.75) {
+            return "ONLINE";
+        }
+        if (value >= 0.25) {
+            return "RECOVERING";
+        }
+        return "OFFLINE";
     }
 
     /**
@@ -362,6 +679,80 @@ public class AlertEvaluator {
             out.add(new Sample(instance, latest.value()));
         }
         return out;
+    }
+
+    /**
+     * 按实例聚合存活指标样本：每个实例只保留窗口内时间戳最新的点，
+     * 返回顺序按实例首次出现顺序，保证评估稳定。
+     */
+    static List<Sample> latestPerInstance(List<Series> series, long now) {
+        Map<String, Sample> best = new java.util.LinkedHashMap<>();
+        Map<String, Long> bestTs = new HashMap<>();
+        for (Series s : series) {
+            Point latest = null;
+            if (s.points() != null) {
+                for (Point p : s.points()) {
+                    if (p.timestamp() < now - FRESH_SAMPLE_WINDOW_MS) {
+                        continue;
+                    }
+                    if (latest == null || p.timestamp() > latest.timestamp()) {
+                        latest = p;
+                    }
+                }
+            }
+            if (latest == null) {
+                continue;
+            }
+            String instance = s.labels() == null ? "" : s.labels().getOrDefault("instance", "");
+            Long prev = bestTs.get(instance);
+            if (prev == null || latest.timestamp() > prev) {
+                best.put(instance, new Sample(instance, latest.value()));
+                bestTs.put(instance, latest.timestamp());
+            }
+        }
+        return new ArrayList<>(best.values());
+    }
+
+    /**
+     * 按实例聚合角色样本：同一实例存在多条序列（如切主 staleness 期新旧 role 并存）时，
+     * 只保留数据点时间戳最新者。
+     */
+    static List<RoleSample> latestRoleSamples(List<Series> series) {
+        Map<String, RoleSample> best = new java.util.LinkedHashMap<>();
+        Map<String, Long> bestTs = new HashMap<>();
+        for (Series s : series) {
+            Map<String, String> labels = s.labels() == null ? Map.of() : s.labels();
+            String instance = labels.getOrDefault("instance", "");
+            Point latest = null;
+            if (s.points() != null) {
+                for (Point p : s.points()) {
+                    if (latest == null || p.timestamp() > latest.timestamp()) {
+                        latest = p;
+                    }
+                }
+            }
+            long ts = latest == null ? 0 : latest.timestamp();
+            double value = latest == null ? 0 : latest.value();
+            Long prev = bestTs.get(instance);
+            if (prev == null || ts > prev) {
+                best.put(instance, new RoleSample(instance, labels.getOrDefault("role", ""),
+                        labels.getOrDefault("group", ""), labels.getOrDefault("topology", ""), value));
+                bestTs.put(instance, ts);
+            }
+        }
+        return new ArrayList<>(best.values());
+    }
+
+    static String roleText(String role) {
+        return switch (role) {
+            case "PRIMARY", "primary", "master" -> "主库(PRIMARY)";
+            case "SECONDARY", "secondary", "slave" -> "从库(SECONDARY)";
+            default -> role;
+        };
+    }
+
+    static String instanceLabel(String instance) {
+        return instance == null || instance.isEmpty() ? "(默认)" : instance;
     }
 
     /** 取序列最新点的值；没有点时按 0 处理。 */

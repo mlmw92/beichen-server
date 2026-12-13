@@ -11,6 +11,8 @@ import java.util.Map;
 public final class MiddlewareTypes {
 
     private static final Map<String, String> TYPES = new LinkedHashMap<>();
+    /** 各类中间件的存活指标名，逐项对照 Go 版 mwreg.builtinTypes.UpMetric。 */
+    private static final Map<String, String> UP_METRICS = new LinkedHashMap<>();
 
     static {
         TYPES.put("redis", "Redis");
@@ -28,6 +30,24 @@ public final class MiddlewareTypes {
         TYPES.put("clickhouse", "ClickHouse");
         TYPES.put("nacos", "Nacos");
         TYPES.put("zookeeper", "ZooKeeper");
+
+        // 命名并不统一：多数是 <mw>_instance_up，MongoDB/FastDFS 是 <mw>_up，
+        // K8s 是 k8s_cluster_up，Docker 按容器维度 docker_container_up。
+        UP_METRICS.put("redis", "redis_instance_up");
+        UP_METRICS.put("mysql", "mysql_instance_up");
+        UP_METRICS.put("postgres", "postgres_instance_up");
+        UP_METRICS.put("nginx", "nginx_instance_up");
+        UP_METRICS.put("kafka", "kafka_instance_up");
+        UP_METRICS.put("docker", "docker_container_up");
+        UP_METRICS.put("rocketmq", "rocketmq_instance_up");
+        UP_METRICS.put("k8s", "k8s_cluster_up");
+        UP_METRICS.put("mongodb", "mongodb_up");
+        UP_METRICS.put("fastdfs", "fastdfs_up");
+        UP_METRICS.put("rabbitmq", "rabbitmq_instance_up");
+        UP_METRICS.put("elasticsearch", "es_instance_up");
+        UP_METRICS.put("clickhouse", "clickhouse_instance_up");
+        UP_METRICS.put("nacos", "nacos_instance_up");
+        UP_METRICS.put("zookeeper", "zookeeper_instance_up");
     }
 
     private MiddlewareTypes() {
@@ -43,5 +63,10 @@ public final class MiddlewareTypes {
 
     public static boolean known(String key) {
         return key != null && TYPES.containsKey(key);
+    }
+
+    /** 服务离线规则使用的存活指标；未知服务退化为 redis（与 Go 版兜底一致）。 */
+    public static String upMetric(String key) {
+        return UP_METRICS.getOrDefault(key, "redis_instance_up");
     }
 }
