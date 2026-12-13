@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.ResponseEntity;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -99,17 +100,66 @@ class LogQueryControllerTest {
     }
 
     @Test
-    void backendResponseUsesGoShape() {
+    void backendResponseUsesGoShapeAndReportsProbeFailure() {
         Map<String, Object> info = new VictoriaLogsClient(
-                new LegacyConfig.LogVictoriaLogs("http://127.0.0.1:9428", 10, 30, 4096, 1024)).backendInfo();
+                new LegacyConfig.LogVictoriaLogs("http://127.0.0.1:1", 1, 1, 4096, 1024)).backendInfo();
 
         assertEquals("victorialogs", info.get("backend"));
         @SuppressWarnings("unchecked")
         Map<String, Object> capabilities = (Map<String, Object>) info.get("capabilities");
         assertEquals(Boolean.TRUE, capabilities.get("fullTextIndex"));
+        assertFalse(((List<?>) capabilities.get("notes")).isEmpty());
         @SuppressWarnings("unchecked")
         Map<String, Object> storage = (Map<String, Object>) info.get("storage");
-        assertEquals("", storage.get("probeError"));
+        assertTrue(((String) storage.get("probeError")).startsWith("探测外部后端失败"));
+    }
+
+    @Test
+    void fieldsGroupsNamesBySource() {
+        when(logs.sources()).thenReturn(List.of("applog", "nginx_access"));
+        when(logs.fieldNames("applog")).thenReturn(List.of("level", "status"));
+        when(logs.fieldNames("nginx_access")).thenReturn(List.of("remote_addr"));
+
+        ResponseEntity<?> response = controller.fields(null);
+
+        assertEquals(200, response.getStatusCode().value());
+        @SuppressWarnings("unchecked")
+        Map<String, List<String>> fields =
+                (Map<String, List<String>>) ((Map<String, Object>) response.getBody()).get("fields");
+        assertEquals(List.of("level", "status"), fields.get("applog"));
+        assertEquals(List.of("remote_addr"), fields.get("nginx_access"));
+    }
+
+    @Test
+    void fieldsHonorsSourcesParamAndSkipsInvalidNames() {
+        when(logs.fieldNames("applog")).thenReturn(List.of("level"));
+
+        ResponseEntity<?> response = controller.fields("applog,AppLog");
+
+        assertEquals(200, response.getStatusCode().value());
+        @SuppressWarnings("unchecked")
+        Map<String, List<String>> fields =
+                (Map<String, List<String>>) ((Map<String, Object>) response.getBody()).get("fields");
+        assertEquals(List.of("applog"), new ArrayList<>(fields.keySet()));
+        verify(logs, never()).fieldNames("AppLog");
+    }
+
+    @Test
+    void fieldsReturns503WhenDisabled() {
+        when(logs.enabled()).thenReturn(false);
+
+        ResponseEntity<?> response = controller.fields(null);
+
+        assertEquals(503, response.getStatusCode().value());
+    }
+
+    @Test
+    void backendReturns503WhenDisabled() {
+        when(logs.enabled()).thenReturn(false);
+
+        ResponseEntity<?> response = controller.backend();
+
+        assertEquals(503, response.getStatusCode().value());
     }
 
     private void register(String name, String group) {

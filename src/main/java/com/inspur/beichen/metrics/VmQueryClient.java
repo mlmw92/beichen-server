@@ -65,9 +65,14 @@ public class VmQueryClient {
                 List<Point> points = new ArrayList<>();
                 JsonNode values = item.path(valueField);
                 if (values.isArray()) {
-                    for (JsonNode v : values) {
-                        if (v.isArray() && v.size() == 2) {
-                            points.add(new Point((long) (v.get(0).asDouble() * 1000), v.get(1).asDouble()));
+                    // 即时查询的 value 本身就是 [时间戳, 值]；区间查询的 values 是它的数组。
+                    if (values.size() == 2 && !values.get(0).isArray()) {
+                        points.add(point(values));
+                    } else {
+                        for (JsonNode v : values) {
+                            if (v.isArray() && v.size() == 2) {
+                                points.add(point(v));
+                            }
                         }
                     }
                 }
@@ -79,6 +84,10 @@ public class VmQueryClient {
         } catch (Exception e) {
             throw new RuntimeException("时序库查询失败", e);
         }
+    }
+
+    private static Point point(JsonNode pair) {
+        return new Point((long) (pair.get(0).asDouble() * 1000), pair.get(1).asDouble());
     }
 
     private static String promql(String node, String metric, Map<String, String> labels) {

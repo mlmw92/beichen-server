@@ -100,14 +100,36 @@ public class LogQueryController {
 
     @GetMapping("/api/v1/logs/backend")
     @RequirePermission("logs:read")
-    public Map<String, Object> backend() {
-        return logs.backendInfo();
+    public ResponseEntity<?> backend() {
+        if (!logs.enabled()) {
+            return ResponseEntity.status(503)
+                    .body(Map.of("error", "集中日志未启用（未配置 logVictoriaLogs.addr 或初始化失败）"));
+        }
+        return ResponseEntity.ok(logs.backendInfo());
     }
 
     @GetMapping("/api/v1/logs/fields")
     @RequirePermission("logs:read")
-    public Map<String, Object> fields() {
-        return Map.of("fields", logs.fieldNames());
+    public ResponseEntity<?> fields(@RequestParam(name = "sources", required = false) String sourcesParam) {
+        if (!logs.enabled()) {
+            return ResponseEntity.status(503)
+                    .body(Map.of("error", "集中日志未启用（未配置 logVictoriaLogs.addr 或初始化失败）"));
+        }
+        List<String> sources = splitCsv(sourcesParam);
+        if (sources.isEmpty()) {
+            sources = logs.sources();
+        }
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (String source : sources) {
+            if (!LogValidation.validSource(source)) {
+                continue;
+            }
+            List<String> names = logs.fieldNames(source);
+            if (!names.isEmpty()) {
+                out.put(source, names);
+            }
+        }
+        return ResponseEntity.ok(Map.of("fields", out));
     }
 
     private static Map<String, String> parseFields(List<String> raw) {

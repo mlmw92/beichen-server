@@ -65,6 +65,13 @@ public class LogIngestController {
         if (LogValidation.invalidOrigin(batch.origin)) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid log origin"));
         }
+        if (batch.lines != null) {
+            for (LogLine line : batch.lines) {
+                if (line == null) {
+                    return ResponseEntity.badRequest().body(Map.of("error", "invalid log line"));
+                }
+            }
+        }
         if (batch.lines == null || batch.lines.isEmpty()) {
             return ResponseEntity.ok(new LogHit.AppendResult());
         }

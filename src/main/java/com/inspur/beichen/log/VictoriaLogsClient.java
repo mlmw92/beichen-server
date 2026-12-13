@@ -37,6 +37,15 @@ public class VictoriaLogsClient {
     private static final ObjectMapper OM = new ObjectMapper();
     private static final Pattern SIMPLE_FIELD = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
 
+    /** 协议保留字段：日志正文解析出的同名业务字段必须丢弃，与 Go 版 vlReservedFields 对齐。 */
+    private static final Set<String> RESERVED_FIELDS = Set.of(
+            "_time", "_msg", "_stream", "_stream_id",
+            "node", "source", "pattern",
+            "k8s_namespace", "k8s_pod", "k8s_container");
+
+    private static final String CATALOG_WINDOW = "_time:7d";
+    private static final int CATALOG_LIMIT = 500;
+
     private final String addr;
     private final Duration writeTimeout;
     private final Duration queryTimeout;
@@ -79,6 +88,7 @@ public class VictoriaLogsClient {
             throw new BadRequestException("单批行数超过上限");
         }
         StringBuilder buf = new StringBuilder();
+        int dropped = 0;
         for (LogLine line : b.lines) {
             long ts = LogValidation.clampTs(line.ts);
             String text = LogValidation.truncate(line.text, LogValidation.MAX_LINE_BYTES);
@@ -98,9 +108,7 @@ public class VictoriaLogsClient {
             Map<String, String> fields = LogFields.extract(text);
             if (fields != null) {
                 for (Map.Entry<String, String> e : fields.entrySet()) {
-                    if (e.getKey().equals("_time") || e.getKey().equals("_msg")
-                            || e.getKey().equals("node") || e.getKey().equals("source")
-                            || e.getKey().equals("pattern") || e.getKey().startsWith("k8s_")) {
+                    if (RESERVED_FIELDS.contains(e.getKey())) {
                         continue;
                     }
                     obj.put(e.getKey(), e.getValue());
@@ -109,6 +117,7 @@ public class VictoriaLogsClient {
             try {
                 buf.append(OM.writeValueAsString(obj)).append('\n');
             } catch (Exception ignored) {
+                dropped++;
             }
         }
         String url = addr + "/insert/jsonline?_stream_fields=node,source&_time_field=_time&_msg_field=_msg";
@@ -126,7 +135,11 @@ public class VictoriaLogsClient {
                 throw new BackendUnavailableException("写入日志后端失败: HTTP " + resp.statusCode());
             }
             LogHit.AppendResult r = new LogHit.AppendResult();
-            r.accepted = b.lines.size();
+            r.accepted = b.lines.size() - dropped;
+            r.dropped = dropped;
+            if (dropped > 0) {
+                r.reason = "marshalFailed";
+            }
             return r;
         } catch (BadRequestException | BackendUnavailableException e) {
             throw e;
@@ -188,7 +201,12 @@ public class VictoriaLogsClient {
         Map<String, Object> capabilities = new LinkedHashMap<>();
         capabilities.put("fullTextIndex", enabled());
         capabilities.put("fieldIndex", enabled());
-        capabilities.put("notes", List.of());
+        // 外部后端没有“逐文件扫描预算”，显式给 null（与 Go 版一致，不是“预算无穷大”）。
+        capabilities.put("scanBudget", null);
+        capabilities.put("notes", List.of(
+                "关键词、正则、字段、节点与容器身份全部下推给 VictoriaLogs，由它自己的倒排索引检索",
+                "容量与保留期由 VictoriaLogs 自己管（-retentionPeriod），平台不掌握，因此不报存储字节与可查时间跨度",
+                "只检索切换之后的日志：历史本地分片不会自动迁入（换后端是换存储，不是迁移）"));
 
         Map<String, Object> storage = new LinkedHashMap<>();
         storage.put("sources", 0);
@@ -198,6 +216,17 @@ public class VictoriaLogsClient {
         storage.put("bytes", 0);
         storage.put("truncated", false);
         storage.put("probeError", "");
+        if (!enabled()) {
+            storage.put("probeError", "集中日志未启用");
+        } else {
+            // 只读探测：拿不到就如实报“探测失败”，不显示成 0（否则用户会以为日志丢了）。
+            try {
+                valuesOf("field_names", null, CATALOG_WINDOW, 1);
+                storage.put("sources", sources().size());
+            } catch (RuntimeException e) {
+                storage.put("probeError", "探测外部后端失败: " + e.getMessage());
+            }
+        }
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("backend", "victorialogs");
@@ -206,30 +235,88 @@ public class VictoriaLogsClient {
         return m;
     }
 
-    public List<String> fieldNames() {
+    /** 列出已有日志的来源（有序）：先问流字段值，为空再退回普通字段值。 */
+    public List<String> sources() {
         if (!enabled()) {
             return List.of();
         }
+        for (String endpoint : List.of("stream_field_values", "field_values")) {
+            try {
+                List<String> values = valuesOf(endpoint, "source", CATALOG_WINDOW, CATALOG_LIMIT);
+                if (!values.isEmpty()) {
+                    List<String> out = new ArrayList<>(values);
+                    out.sort(String::compareTo);
+                    return out;
+                }
+            } catch (RuntimeException ignored) {
+                // 换下一个端点再试；都失败时返回空列表（候选列表拿不到不该让检索不可用）。
+            }
+        }
+        return List.of();
+    }
+
+    /** 返回某来源已见过的结构化字段名：剔除协议保留字段与非法名，排序后截断。 */
+    public List<String> fieldNames(String source) {
+        if (!enabled()) {
+            return List.of();
+        }
+        String query = CATALOG_WINDOW;
+        if (LogValidation.validSource(source)) {
+            query = "source:=" + quote(source) + " AND " + query;
+        }
+        List<String> values;
         try {
-            String form = "query=" + enc("_time:7d") + "&limit=500";
-            HttpRequest req = HttpRequest.newBuilder(URI.create(addr + "/select/logsql/field_names"))
-                    .timeout(queryTimeout)
-                    .header("Content-Type", "application/x-www-form-urlencoded")
-                    .POST(HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8))
-                    .build();
+            values = valuesOf("field_names", null, query, CATALOG_LIMIT);
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (String name : values) {
+            if (name.startsWith("_") || RESERVED_FIELDS.contains(name)
+                    || !LogValidation.validFieldName(name)) {
+                continue;
+            }
+            out.add(name);
+        }
+        out.sort(String::compareTo);
+        if (out.size() > CATALOG_LIMIT) {
+            return new ArrayList<>(out.subList(0, CATALOG_LIMIT));
+        }
+        return out;
+    }
+
+    /** 调用 VictoriaLogs 的取值目录端点，返回 values[].value。 */
+    private List<String> valuesOf(String endpoint, String field, String query, int limit) {
+        StringBuilder form = new StringBuilder("query=").append(enc(query)).append("&limit=").append(limit);
+        if (field != null) {
+            form.append("&field=").append(enc(field));
+        }
+        HttpRequest req = HttpRequest.newBuilder(URI.create(addr + "/select/logsql/" + endpoint))
+                .timeout(queryTimeout)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form.toString(), StandardCharsets.UTF_8))
+                .build();
+        try {
             HttpResponse<String> resp = queryClient.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() / 100 != 2) {
-                return List.of();
+                if (resp.statusCode() < 500) {
+                    throw new BadRequestException("查询被日志后端拒绝: HTTP " + resp.statusCode());
+                }
+                throw new BackendUnavailableException("查询日志后端失败: HTTP " + resp.statusCode());
             }
             JsonNode root = OM.readTree(resp.body());
             List<String> out = new ArrayList<>();
             for (JsonNode v : root.path("values")) {
                 String s = v.path("value").asText("");
-                if (!s.isBlank()) out.add(s);
+                if (!s.isBlank()) {
+                    out.add(s);
+                }
             }
             return out;
+        } catch (BadRequestException | BackendUnavailableException e) {
+            throw e;
         } catch (Exception e) {
-            return List.of();
+            throw new BackendUnavailableException("查询日志后端失败", e);
         }
     }
 

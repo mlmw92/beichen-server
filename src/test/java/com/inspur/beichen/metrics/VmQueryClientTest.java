@@ -45,4 +45,30 @@ class VmQueryClientTest {
         assertEquals(12.5, series.get(0).points().get(0).value());
         assertEquals(1734000000000L, series.get(0).points().get(0).timestamp());
     }
+
+    @Test
+    void parsesPrometheusInstantResponse() throws Exception {
+        server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/api/v1/query", exchange -> {
+            byte[] body = """
+                    {"status":"success","data":{"resultType":"vector","result":[
+                      {"metric":{"__name__":"cpu_usage","node":"h1","group":"prod"},"value":[1734000000,"12.5"]}
+                    ]}}
+                    """.getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+
+        VmQueryClient client = new VmQueryClient("http://127.0.0.1:" + server.getAddress().getPort(),
+                "/api/v1/query", "/api/v1/query_range", 5);
+        List<Series> series = client.queryInstant("h1", "cpu_usage", Map.of());
+
+        assertEquals(1, series.size());
+        assertEquals("h1", series.get(0).labels().get("node"));
+        assertEquals(1, series.get(0).points().size());
+        assertEquals(12.5, series.get(0).points().get(0).value());
+        assertEquals(1734000000000L, series.get(0).points().get(0).timestamp());
+    }
 }

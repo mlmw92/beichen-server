@@ -5,6 +5,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.Resource;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
+import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.servlet.resource.PathResourceResolver;
 
@@ -28,30 +29,59 @@ public class WebUiConfig implements WebMvcConfigurer {
 
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
-        if (webDir.isEmpty()) {
+        String location = uiLocation();
+        if (location == null) {
             return;
         }
-        Path dir = Path.of(webDir).toAbsolutePath().normalize();
-        if (!Files.isDirectory(dir)) {
-            return;
-        }
-        String location = dir.toUri().toString();
         registry.addResourceHandler("/**")
                 .addResourceLocations(location)
                 .resourceChain(true)
                 .addResolver(new PathResourceResolver() {
                     @Override
                     protected Resource getResource(String resourcePath, Resource location) throws java.io.IOException {
-                        Resource requested = location.createRelative(resourcePath);
-                        if (requested.exists() && requested.isReadable()) {
-                            return requested;
-                        }
-                        if (resourcePath.contains(".")) {
-                            return null;
-                        }
-                        Resource index = location.createRelative("index.html");
-                        return index.exists() && index.isReadable() ? index : null;
+                        return resolve(location, resourcePath);
                     }
                 });
+    }
+
+    /**
+     * 根路径必须单独映射：AntPathMatcher 对 "/**" 匹配 "/" 时给出的
+     * pathWithinMapping 为空串，ResourceHttpRequestHandler 会直接返回 404，
+     * 解析器根本没有机会回退 index.html。转发到 /index.html 交给静态资源处理器。
+     */
+    @Override
+    public void addViewControllers(ViewControllerRegistry registry) {
+        if (uiLocation() == null) {
+            return;
+        }
+        registry.addViewController("/").setViewName("forward:/index.html");
+    }
+
+    /** webDir 存在时返回目录 URI（带尾斜杠），否则 null。 */
+    private String uiLocation() {
+        if (webDir.isEmpty()) {
+            return null;
+        }
+        Path dir = Path.of(webDir).toAbsolutePath().normalize();
+        if (!Files.isDirectory(dir)) {
+            return null;
+        }
+        return dir.toUri().toString();
+    }
+
+    /**
+     * 解析静态资源：只返回真实文件；目录（含根路径的空 resourcePath）不能直接交给 MVC。
+     * 无扩展名的路径回退 index.html；带扩展名但缺失的资源返回 null。
+     */
+    static Resource resolve(Resource location, String resourcePath) throws java.io.IOException {
+        Resource requested = location.createRelative(resourcePath);
+        if (!resourcePath.isEmpty() && requested.exists() && requested.isReadable() && requested.isFile()) {
+            return requested;
+        }
+        if (resourcePath.contains(".")) {
+            return null;
+        }
+        Resource index = location.createRelative("index.html");
+        return index.exists() && index.isReadable() ? index : null;
     }
 }

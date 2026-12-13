@@ -113,6 +113,18 @@ class LogIngestControllerTest {
     }
 
     @Test
+    void rejectsNullLineInsteadOfCrashing() {
+        register("h1", List.of());
+
+        ResponseEntity<?> response = controller.ingest(null, request("""
+                {"node":"h1","source":"syslog","lines":[null]}
+                """));
+
+        assertEquals(400, response.getStatusCode().value());
+        verify(logs, never()).append(any());
+    }
+
+    @Test
     void rejectsInvalidOrigin() {
         register("h1", List.of());
 
