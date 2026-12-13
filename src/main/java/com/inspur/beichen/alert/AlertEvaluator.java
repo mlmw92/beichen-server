@@ -1,6 +1,7 @@
 package com.inspur.beichen.alert;
 
 import com.inspur.beichen.host.MiddlewareTypes;
+import com.inspur.beichen.ingest.ReportPayload;
 import com.inspur.beichen.metrics.Point;
 import com.inspur.beichen.metrics.Series;
 import com.inspur.beichen.metrics.VmQueryClient;
@@ -30,8 +31,8 @@ import java.util.function.LongSupplier;
  * 条件消失后恢复。
  *
  * <p>已覆盖传统阈值规则（type 为空或 threshold）、主机离线（node_offline）、
- * 服务离线（service_down）、主从切换（role_change）、集群故障（cluster_fault）
- * 与 PromQL 规则；安全事件（security_event）由上报队列驱动的评估器补齐。</p>
+ * 服务离线（service_down）、主从切换（role_change）、集群故障（cluster_fault）、
+ * 安全事件（security_event，由上报队列驱动）与 PromQL 规则。</p>
  */
 public class AlertEvaluator {
 
@@ -68,6 +69,9 @@ public class AlertEvaluator {
     private final AlertEventStore events;
     private final LongSupplier clock;
     private final Map<String, State> states = new HashMap<>();
+    /** 安全事件去重：rule|node|eventId 已按该规则处理过。 */
+    private final Map<String, Long> securityRuleEvents = new HashMap<>();
+    private SecurityEventQueue securityEvents;
 
     public AlertEvaluator(RuleStore rules, NodeRegistry nodes, VmQueryClient vm,
                               AlertEventStore events, LongSupplier clock) {
@@ -76,6 +80,11 @@ public class AlertEvaluator {
         this.vm = vm;
         this.events = events;
         this.clock = clock;
+    }
+
+    /** 注入安全事件队列；未注入时安全事件规则不参与评估。 */
+    public void setSecurityEvents(SecurityEventQueue securityEvents) {
+        this.securityEvents = securityEvents;
     }
 
     /** 执行一轮评估，返回本轮产生的事件数（触发 + 恢复）。 */
@@ -113,8 +122,8 @@ public class AlertEvaluator {
                 case "service_down" -> evalServiceDown(rule, now);
                 case "role_change" -> evalRoleChange(rule, now);
                 case "cluster_fault" -> evalClusterFault(rule, now);
+                case "security_event" -> evalSecurityEvents(rule, now);
                 case "promql" -> evalPromql(rule, now);
-                // 安全事件由后续评估器补齐。
                 default -> 0;
             };
         }
@@ -495,6 +504,93 @@ public class AlertEvaluator {
     }
 
     /**
+     * 安全事件规则：从上报队列按类别匹配事件并触发事件型告警；同一规则对同一事件只处理一次，
+     * SSH 登录失败/无效用户/认证中断仅保留日志，不触发告警。
+     */
+    private int evalSecurityEvents(AlertRule rule, long now) {
+        if (securityEvents == null) {
+            return 0;
+        }
+        int emitted = 0;
+        for (Node node : nodes.listHostNodes()) {
+            if (!matchesGroup(rule.group(), node.group) || !matchesScope(rule, node.hostname)) {
+                continue;
+            }
+            for (ReportPayload.SecurityEvent source : securityEvents.eventsFor(node.hostname)) {
+                if (rule.category() != null && !rule.category().isEmpty()
+                        && !rule.category().equals(source.category)) {
+                    continue;
+                }
+                if (!shouldAlertSecurityEvent(source)) {
+                    securityEvents.remove(node.hostname, source.id);
+                    continue;
+                }
+                String key = rule.id() + "|" + source.node + "|" + source.id;
+                if (securityRuleEvents.containsKey(key)) {
+                    securityEvents.remove(node.hostname, source.id);
+                    continue;
+                }
+                securityRuleEvents.put(key, now);
+                String message = source.message == null || source.message.isBlank()
+                        ? "节点 " + source.node + " 发生安全事件：" + securityCategoryName(source.category)
+                        : source.message;
+                events.add(AlertEvent.builder()
+                        .id("security-rule-" + source.id)
+                        .ruleId(rule.id())
+                        .ruleName(rule.name())
+                        .ruleType(rule.type())
+                        .node(source.node)
+                        .nodeIp(source.nodeIp)
+                        .instance(source.id)
+                        .metric("security_event")
+                        .value(1)
+                        .operator("==")
+                        .threshold(1)
+                        .severity(rule.severity())
+                        .state(AlertEvent.STATE_FIRING)
+                        .message(message)
+                        .startsAt(now)
+                        .notify(rule.notifyChannels())
+                        .build());
+                State state = states.computeIfAbsent(key, k -> new State());
+                state.rule = rule;
+                state.firing = true;
+                state.aboveSince = now;
+                securityEvents.remove(node.hostname, source.id);
+                emitted++;
+            }
+        }
+        return emitted;
+    }
+
+    /** SSH 审计中的登录失败、无效用户与认证中断只作安全日志，不触发告警。 */
+    static boolean shouldAlertSecurityEvent(ReportPayload.SecurityEvent event) {
+        if (!"ssh_audit".equals(event.category)) {
+            return true;
+        }
+        if (event.detail == null) {
+            return true;
+        }
+        String result = event.detail.get("result");
+        return result == null || !("failed".equals(result) || "invalid".equals(result)
+                || "closed".equals(result));
+    }
+
+    static String securityCategoryName(String category) {
+        if (category == null) {
+            return "";
+        }
+        return switch (category) {
+            case "ssh_bruteforce" -> "SSH 暴力破解";
+            case "ssh_audit" -> "SSH 登录审计";
+            case "fim" -> "文件完整性";
+            case "process_anomaly" -> "异常进程";
+            case "sudo_audit" -> "sudo 提权审计";
+            default -> category;
+        };
+    }
+
+    /**
      * PromQL 规则：表达式返回的每条序列就是一条告警实例，序列存在即触发、消失即恢复。
      * 条件写在表达式里，因此不再单独比较阈值。
      */
@@ -607,6 +703,8 @@ public class AlertEvaluator {
                 it.remove();
             }
         }
+        // 停用/删除的安全事件规则不再需要去重缓存，避免内存长期增长。
+        securityRuleEvents.keySet().removeIf(key -> !active.contains(key.split("\\|", 2)[0]));
         return emitted;
     }
 

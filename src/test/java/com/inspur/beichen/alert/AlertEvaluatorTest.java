@@ -342,6 +342,58 @@ class AlertEvaluatorTest {
     }
 
     @Test
+    void securityEventFiresOncePerRuleAndEvent() {
+        SecurityEventQueue queue = new SecurityEventQueue();
+        evaluator.setSecurityEvents(queue);
+        rules.create(AlertRule.builder().name("SSH 暴力破解").type("security_event")
+                .category("ssh_bruteforce").severity("critical").forDuration("0s")
+                .scope("all").enabled(true).build());
+        queue.add(List.of(securityEvent("n1", "e1", "ssh_bruteforce", "检测到 5 次失败登录")));
+
+        assertEquals(1, evaluator.evaluateOnce());
+        AlertEvent fired = events.added.get(0);
+        assertEquals("security-rule-e1", fired.id());
+        assertEquals("security_event", fired.metric());
+        assertEquals("==", fired.operator());
+        assertEquals(1, fired.threshold());
+        assertEquals(1, fired.value());
+        assertEquals("n1", fired.node());
+        assertEquals("e1", fired.instance());
+        assertEquals("检测到 5 次失败登录", fired.message());
+
+        // 同一条事件再次上报也不重复触发（按 rule|node|eventId 去重）。
+        queue.add(List.of(securityEvent("n1", "e1", "ssh_bruteforce", "检测到 5 次失败登录")));
+        assertEquals(0, evaluator.evaluateOnce());
+    }
+
+    @Test
+    void securityEventSkipsSshAuditNoiseAndUsesCategoryName() {
+        SecurityEventQueue queue = new SecurityEventQueue();
+        evaluator.setSecurityEvents(queue);
+        rules.create(AlertRule.builder().name("全部安全事件").type("security_event")
+                .severity("warning").forDuration("0s").scope("all").enabled(true).build());
+
+        ReportPayload.SecurityEvent noise = securityEvent("n1", "e1", "ssh_audit", "");
+        noise.detail = Map.of("result", "failed");
+        queue.add(List.of(noise, securityEvent("n1", "e2", "fim", "")));
+
+        assertEquals(1, evaluator.evaluateOnce(), "登录失败噪声只留日志，不触发告警");
+        assertTrue(events.added.get(0).message().contains("文件完整性"));
+        assertEquals("e2", events.added.get(0).instance());
+    }
+
+    private ReportPayload.SecurityEvent securityEvent(String node, String id, String category,
+                                                      String message) {
+        ReportPayload.SecurityEvent e = new ReportPayload.SecurityEvent();
+        e.node = node;
+        e.id = id;
+        e.category = category;
+        e.message = message;
+        e.nodeIp = "10.0.0.1";
+        return e;
+    }
+
+    @Test
     void promqlFiresPerSeriesAndResolvesWhenSeriesDisappears() {
         rules.create(AlertRule.builder().name("PromQL 规则").type("promql").expr("up == 0")
                 .severity("warning").forDuration("0s").scope("all").enabled(true).build());

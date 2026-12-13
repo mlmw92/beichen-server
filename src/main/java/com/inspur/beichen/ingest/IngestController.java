@@ -1,5 +1,6 @@
 package com.inspur.beichen.ingest;
 
+import com.inspur.beichen.alert.SecurityEventQueue;
 import com.inspur.beichen.asset.AssetDiscovery;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.node.NodeRegistry;
@@ -23,6 +24,7 @@ public class IngestController {
     private final RemoteWriteClient remoteWrite;
     private OpsService ops;
     private AssetDiscovery assetDiscovery;
+    private SecurityEventQueue securityEvents;
 
     public IngestController(AgentAuth agentAuth, NodeRegistry nodes,
                             MetricEnricher enricher, RemoteWriteClient remoteWrite) {
@@ -42,6 +44,11 @@ public class IngestController {
         this.assetDiscovery = assetDiscovery;
     }
 
+    @Autowired(required = false)
+    public void setSecurityEvents(SecurityEventQueue securityEvents) {
+        this.securityEvents = securityEvents;
+    }
+
     @PostMapping("/api/v1/report")
     public ResponseEntity<Map<String, Object>> report(
             @RequestHeader(value = "X-Agent-Secret", required = false) String secret,
@@ -53,6 +60,9 @@ public class IngestController {
             return ResponseEntity.badRequest().body(Map.of("error", "node is required"));
         }
         nodes.register(payload);
+        if (securityEvents != null) {
+            securityEvents.add(payload.securityEvents);
+        }
         if (assetDiscovery != null) {
             assetDiscovery.discover(payload);
         }

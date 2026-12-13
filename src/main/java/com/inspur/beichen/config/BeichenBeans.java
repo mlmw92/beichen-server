@@ -1,8 +1,9 @@
 package com.inspur.beichen.config;
 
 import com.inspur.beichen.alert.AlertEventStore;
-import com.inspur.beichen.alert.RuleStore;
 import com.inspur.beichen.alert.AlertEvaluator;
+import com.inspur.beichen.alert.RuleStore;
+import com.inspur.beichen.alert.SecurityEventQueue;
 import com.inspur.beichen.audit.AuditFilter;
 import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
@@ -127,9 +128,18 @@ public class BeichenBeans {
     }
 
     @Bean
+    public SecurityEventQueue securityEventQueue() {
+        return new SecurityEventQueue();
+    }
+
+    @Bean
     public AlertEvaluator alertEvaluator(RuleStore rules, NodeRegistry nodes,
-                                         VmQueryClient vm, AlertEventStore events) {
-        return new AlertEvaluator(rules, nodes, vm, events, System::currentTimeMillis);
+                                         VmQueryClient vm, AlertEventStore events,
+                                         SecurityEventQueue securityEvents) {
+        AlertEvaluator evaluator = new AlertEvaluator(rules, nodes, vm, events,
+                System::currentTimeMillis);
+        evaluator.setSecurityEvents(securityEvents);
+        return evaluator;
     }
 
     @Bean
