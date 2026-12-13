@@ -154,6 +154,43 @@ class LogQueryControllerTest {
     }
 
     @Test
+    void ruleTemplateBuildsGoCompatibleRule() {
+        ResponseEntity<?> response = controller.ruleTemplate("applog", "err", null);
+
+        assertEquals(200, response.getStatusCode().value());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> rule = (Map<String, Object>) response.getBody();
+        assertEquals("日志 err（applog）", rule.get("name"));
+        assertEquals("applog_log_err_total", rule.get("metric"));
+        assertEquals(">", rule.get("operator"));
+        assertEquals(0, rule.get("threshold"));
+        assertEquals("5m", rule.get("for"));
+        assertEquals("warning", rule.get("severity"));
+        assertEquals("all", rule.get("scope"));
+        assertNull(rule.get("nodes"));
+        assertEquals(true, rule.get("enabled"));
+        assertNotNull(rule.get("desc"));
+    }
+
+    @Test
+    void ruleTemplateNarrowsScopeToNode() {
+        ResponseEntity<?> response = controller.ruleTemplate("applog", "err", " web-01 ");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> rule = (Map<String, Object>) response.getBody();
+        assertEquals("specified", rule.get("scope"));
+        assertEquals(List.of("web-01"), rule.get("nodes"));
+    }
+
+    @Test
+    void ruleTemplateRejectsInvalidNames() {
+        assertEquals(400, controller.ruleTemplate("AppLog", "err", null).getStatusCode().value());
+        assertEquals(400, controller.ruleTemplate("applog", "err-1", null).getStatusCode().value());
+        assertEquals(400, controller.ruleTemplate(null, "err", null).getStatusCode().value());
+        assertEquals(400, controller.ruleTemplate("applog", null, null).getStatusCode().value());
+    }
+
+    @Test
     void backendReturns503WhenDisabled() {
         when(logs.enabled()).thenReturn(false);
 

@@ -132,6 +132,49 @@ public class LogQueryController {
         return ResponseEntity.ok(Map.of("fields", out));
     }
 
+    /**
+     * 从「检索页看到的一行日志」生成可直接保存的阈值规则模板。
+     * 指标名由服务端拼（`<source>_log_<pattern>_total`）：拼错时规则能保存但永远没有数据，
+     * 服务端在配置期明确拒绝非法来源名/模式名。
+     */
+    @GetMapping("/api/v1/logs/rule-template")
+    @RequirePermission("logs:read")
+    public ResponseEntity<?> ruleTemplate(@RequestParam(required = false) String source,
+                                          @RequestParam(required = false) String pattern,
+                                          @RequestParam(required = false) String node) {
+        source = source == null ? "" : source.trim();
+        pattern = pattern == null ? "" : pattern.trim();
+        if (!LogValidation.validSource(source)) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", "来源名不合法（需匹配 ^[a-z][a-z0-9_]{1,31}$）"));
+        }
+        if (!LogValidation.validPatternName(pattern)) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", "模式名不合法（会拼进指标名，需匹配 ^[A-Za-z_][A-Za-z0-9_]{0,31}$）"));
+        }
+        String scopedNode = node == null ? "" : node.trim();
+        Map<String, Object> rule = new LinkedHashMap<>();
+        rule.put("id", "");
+        rule.put("name", "日志 " + pattern + "（" + source + "）");
+        rule.put("metric", source + "_log_" + pattern + "_total");
+        rule.put("operator", ">");
+        rule.put("threshold", 0);
+        rule.put("for", "5m");
+        rule.put("severity", "warning");
+        rule.put("group", "");
+        rule.put("scope", scopedNode.isEmpty() ? "all" : "specified");
+        rule.put("nodes", scopedNode.isEmpty() ? null : List.of(scopedNode));
+        rule.put("notify", null);
+        rule.put("enabled", true);
+        rule.put("silenced", false);
+        rule.put("desc", "指标由 Agent 的 logSources[].patterns[].name 产出（每个模式一个独立指标名）。"
+                + "模式名改了指标名也会变，规则需同步更新；阈值 0 表示「只要出现该模式就告警」，"
+                + "高频日志请按实际速率调高。");
+        rule.put("createdAt", 0);
+        rule.put("updatedAt", 0);
+        return ResponseEntity.ok(rule);
+    }
+
     private static Map<String, String> parseFields(List<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return new LinkedHashMap<>();
