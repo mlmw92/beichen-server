@@ -1,5 +1,6 @@
 package com.inspur.beichen.alert;
 
+import com.inspur.beichen.TestDb;
 import com.inspur.beichen.auth.AuthPrincipal;
 import com.inspur.beichen.auth.Scope;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
@@ -29,6 +30,7 @@ class AlertQueryControllerTest {
     private final FakeEventStore events = new FakeEventStore();
     private final NodeRegistry nodes = new NodeRegistry(new MemoryNodeStore());
     private RuleStore rules;
+    private AckStore acks;
     private AlertQueryController controller;
 
     @BeforeEach
@@ -44,7 +46,9 @@ class AlertQueryControllerTest {
                 .severity("warning").scope("all").enabled(true).build());
         registerNode("n1", "prod");
         registerNode("n2", "other");
+        acks = new AckStore(TestDb.newJdbc());
         controller = new AlertQueryController(events, rules, nodes);
+        controller.setAcks(acks);
     }
 
     private void registerNode(String hostname, String group) {
@@ -108,6 +112,27 @@ class AlertQueryControllerTest {
 
         assertEquals(1, alerts.size());
         assertEquals("n1", alerts.get(0).node());
+    }
+
+    @Test
+    void activeHidesHandledAlertsAndReopenBringsThemBack() {
+        events.active = List.of(event("e-1", "n1", "cpu_usage"), event("e-2", "n1", "mem_usage"));
+        AuthPrincipal admin = AuthPrincipal.superAdmin("admin");
+
+        assertEquals(2, alertsOf(controller.list(null, null, "active", null, null, admin)));
+
+        acks.ack("PromQL 规则", "n1", "cpu_usage", 1000, "ops1", "", "");
+        assertEquals(1, alertsOf(controller.list(null, null, "active", null, null, admin)),
+                "认领后移出待处理列表");
+
+        acks.reopen("PromQL 规则", "n1", "cpu_usage", 1000, "ops1");
+        assertEquals(2, alertsOf(controller.list(null, null, "active", null, null, admin)),
+                "重新打开后回到待处理列表");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static int alertsOf(Map<String, Object> body) {
+        return ((List<AlertEvent>) body.get("alerts")).size();
     }
 
     @Test

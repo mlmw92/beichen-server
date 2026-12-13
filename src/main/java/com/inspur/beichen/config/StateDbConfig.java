@@ -35,7 +35,8 @@ public class StateDbConfig {
                 "nodes", "node_groups", "config_documents",
                 "audit_events", "audit_chain",
                 "ops_tasks", "ops_meta", "ops_caps",
-                "asset_types", "assets", "asset_attrs", "asset_ignored", "asset_seen"
+                "asset_types", "assets", "asset_attrs", "asset_ignored", "asset_seen",
+                "alert_acks"
         )).check();
     }
 }

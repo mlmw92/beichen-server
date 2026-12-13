@@ -1,5 +1,6 @@
 package com.inspur.beichen.config;
 
+import com.inspur.beichen.alert.AckStore;
 import com.inspur.beichen.alert.AlertEventStore;
 import com.inspur.beichen.alert.AlertEvaluator;
 import com.inspur.beichen.alert.RuleStore;
@@ -130,6 +131,11 @@ public class BeichenBeans {
     @Bean
     public SecurityEventQueue securityEventQueue() {
         return new SecurityEventQueue();
+    }
+
+    @Bean
+    public AckStore ackStore(org.springframework.jdbc.core.JdbcTemplate jdbc) {
+        return new AckStore(jdbc);
     }
 
     @Bean

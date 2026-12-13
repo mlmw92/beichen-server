@@ -118,3 +118,19 @@ CREATE TABLE IF NOT EXISTS asset_seen (
     asset_id BIGINT PRIMARY KEY,
     last_seen_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS alert_acks (
+    ack_key VARCHAR(512) PRIMARY KEY,
+    rule VARCHAR(512) NOT NULL DEFAULT '',
+    host VARCHAR(255) NOT NULL DEFAULT '',
+    instance VARCHAR(1024) NOT NULL DEFAULT '',
+    starts_at BIGINT NOT NULL DEFAULT 0,
+    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    user_name VARCHAR(128) NOT NULL DEFAULT '',
+    assignee VARCHAR(128) NOT NULL DEFAULT '',
+    time_ms BIGINT NOT NULL DEFAULT 0,
+    ack_time_ms BIGINT NOT NULL DEFAULT 0,
+    close_time_ms BIGINT NOT NULL DEFAULT 0,
+    close_reason TEXT NOT NULL,
+    comments TEXT NOT NULL
+);

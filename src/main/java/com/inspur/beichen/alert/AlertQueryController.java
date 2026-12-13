@@ -15,7 +15,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 告警事件查询：活跃（firing）与最近事件，支持节点/实例过滤与资源范围。
+ * 告警事件查询：活跃（firing）与最近事件，支持节点/实例过滤与资源范围；
+ * 活跃视图会过滤已认领/已关闭的告警，重新打开后重新出现。
  *
  * <p>事件 ID 不落时序库，读取后按 rule|node|instance 派生稳定 ID，
  * 与告警引擎的 firingKey 同一口径，保证详情页与处置接口能对上同一条事件。</p>
@@ -28,11 +29,18 @@ public class AlertQueryController {
     private final AlertEventStore events;
     private final RuleStore rules;
     private final NodeRegistry nodes;
+    private AckStore acks;
 
     public AlertQueryController(AlertEventStore events, RuleStore rules, NodeRegistry nodes) {
         this.events = events;
         this.rules = rules;
         this.nodes = nodes;
+    }
+
+    /** 处置状态可选：未启用时待处理视图不做过滤。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAcks(AckStore acks) {
+        this.acks = acks;
     }
 
     @GetMapping("/api/v1/alerts")
@@ -45,12 +53,18 @@ public class AlertQueryController {
                                     @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
                                     AuthPrincipal principal) {
         String target = hostname != null && !hostname.isBlank() ? hostname : node;
-        List<AlertEvent> list = "active".equals(state) || AlertEvent.STATE_FIRING.equals(state)
+        boolean active = "active".equals(state) || AlertEvent.STATE_FIRING.equals(state);
+        List<AlertEvent> list = active
                 ? events.active()
                 : events.recent(limit == null || limit <= 0 ? DEFAULT_LIMIT : limit);
 
         List<AlertEvent> out = new ArrayList<>(list.size());
         for (AlertEvent ev : list) {
+            // 已认领/已关闭的告警移出待处理视图；重新打开后自然回到列表。
+            if (active && acks != null
+                    && acks.isHandled(ev.ruleName(), ev.node(), ev.instance(), ev.startsAt())) {
+                continue;
+            }
             if (target != null && !target.isBlank() && !target.equals(ev.node())) {
                 continue;
             }
