@@ -1,0 +1,46 @@
+# 北辰 Server
+
+北辰运维平台的 Java Server。当前为首轮验证阶段，已实现健康检查、登录、Agent 指标上报、节点注册、指标查询与实时指标 WebSocket。
+
+## 环境
+
+- JDK 21
+- Maven 3.9+
+- MySQL 8+（状态库）
+- VictoriaMetrics（时序库）
+
+## 构建与测试
+
+```bash
+JAVA_HOME="C:/Program Files/Java/jdk-21" mvn -o test
+```
+
+## 配置
+
+复制 `server.example.yaml` 为 `server.yaml`，按环境填写数据库 DSN 与时序库地址。`server.yaml` 与既有英招格式一致：
+
+- `database.dsn` 使用 Go 风格 DSN，例如 `user:password@tcp(127.0.0.1:3306)/yingzhao?parseTime=true`。
+- `auth.enabled=true` 时，`auth.password` 必须是 `sm3:<saltHex>:<hashHex>` 格式。
+- `agentAuth.enabled=true` 时，Agent 上报必须携带匹配的 `X-Agent-Secret`。
+
+## 启动
+
+```bash
+JAVA_HOME="C:/Program Files/Java/jdk-21" mvn -o spring-boot:run
+```
+
+默认监听 `:18080`。健康检查：`GET /healthz`。
+
+## 首轮冒烟
+
+服务启动并连接好 MySQL、VictoriaMetrics 后：
+
+```bash
+bash scripts/smoke.sh
+```
+
+脚本会依次检查健康接口、上报一个样例节点、查询节点列表与指标区间。
+
+## 当前范围
+
+已实现指标链路与登录基座。集中日志、只读 Ops、多用户 RBAC、配置文档加密、审计链、资产与告警等由后续计划承接。

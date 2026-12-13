@@ -1,0 +1,17 @@
+{
+  "node": "test-host",
+  "mode": "collect",
+  "ip": "10.0.0.10",
+  "os": "linux",
+  "arch": "amd64",
+  "group": "prod",
+  "version": "1.45.1",
+  "metrics": [
+    {"node": "", "name": "cpu_usage", "labels": {}, "value": 12.5, "timestamp": 1734000000000}
+  ],
+  "processes": [],
+  "listeners": [],
+  "firewallRules": [],
+  "guardRisks": [],
+  "reportAt": 1734000000000
+}

@@ -1,0 +1,41 @@
+package com.inspur.beichen.config;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import javax.sql.DataSource;
+import java.util.List;
+
+@Configuration
+public class StateDbConfig {
+
+    @Bean(destroyMethod = "close")
+    public DataSource dataSource(LegacyConfig cfg) {
+        HikariConfig hikari = new HikariConfig();
+        hikari.setJdbcUrl(JdbcUrl.fromGoDsn(cfg.database().driver(), cfg.database().dsn()));
+        hikari.setMaximumPoolSize(cfg.database().maxOpenConns());
+        hikari.setMinimumIdle(Math.min(cfg.database().maxIdleConns(), cfg.database().maxOpenConns()));
+        hikari.setMaxLifetime(cfg.database().connMaxLifetimeSeconds() * 1000L);
+        hikari.setPoolName("beichen-state");
+        return new HikariDataSource(hikari);
+    }
+
+    @Bean
+    public JdbcTemplate jdbcTemplate(DataSource dataSource) {
+        return new JdbcTemplate(dataSource);
+    }
+
+    @Bean
+    public ApplicationRunner schemaGuard(DataSource dataSource) {
+        return args -> new SchemaGuard(dataSource, List.of(
+                "nodes", "node_groups", "config_documents",
+                "audit_events", "audit_chain",
+                "ops_tasks", "ops_meta", "ops_caps",
+                "asset_types", "assets", "asset_attrs", "asset_ignored", "asset_seen"
+        )).check();
+    }
+}

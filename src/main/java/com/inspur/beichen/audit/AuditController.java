@@ -1,0 +1,87 @@
+package com.inspur.beichen.audit;
+
+import com.inspur.beichen.auth.RequirePermission;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+@RestController
+public class AuditController {
+
+    private final AuditStore audit;
+
+    public AuditController(AuditStore audit) {
+        this.audit = audit;
+    }
+
+    @GetMapping("/api/v1/audit/events")
+    @RequirePermission("audit:read")
+    public Map<String, Object> events(@RequestParam(defaultValue = "100") int limit,
+                                      @RequestParam(required = false) String user,
+                                      @RequestParam(required = false) String category) {
+        List<AuditEvent> events = audit.list(limit, user, category);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("events", events);
+        body.put("total", audit.count(user, category));
+        return body;
+    }
+
+    @GetMapping("/api/v1/audit/verify")
+    @RequirePermission("audit:read")
+    public Map<String, Object> verify() {
+        AuditStore.VerifyReport report = audit.verify();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("enabled", true);
+        body.put("mode", "hmac-chain");
+        body.put("ok", report.ok());
+        body.put("total", report.total());
+        body.put("chained", report.chained());
+        body.put("unchained", report.unchained());
+        body.put("broken", report.broken());
+        body.put("keyMismatch", report.keyMismatch());
+        body.put("headHash", report.headHash());
+        body.put("keyFingerprint", report.keyFp());
+        body.put("problems", report.problems());
+        return body;
+    }
+
+    @GetMapping(value = "/api/v1/audit/export", produces = "text/csv;charset=UTF-8")
+    @RequirePermission("audit:export")
+    public ResponseEntity<String> export(@RequestParam(defaultValue = "2000") int limit,
+                                         @RequestParam(required = false) String user,
+                                         @RequestParam(required = false) String category) {
+        StringBuilder csv = new StringBuilder("time,user,method,path,status,remoteIP,succeeded,category,action,detail\n");
+        for (AuditEvent e : audit.list(limit, user, category)) {
+            csv.append(csv(e.time == null ? "" : e.time.toString())).append(',')
+                    .append(csv(e.user)).append(',')
+                    .append(csv(e.method)).append(',')
+                    .append(csv(e.path)).append(',')
+                    .append(e.status).append(',')
+                    .append(csv(e.remoteIP)).append(',')
+                    .append(e.succeeded).append(',')
+                    .append(csv(e.category)).append(',')
+                    .append(csv(e.action)).append(',')
+                    .append(csv(e.detail)).append('\n');
+        }
+        return ResponseEntity.ok()
+                .header("Content-Disposition", "attachment; filename=audit-events.csv")
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(csv.toString());
+    }
+
+    private static String csv(String value) {
+        if (value == null) {
+            return "";
+        }
+        if (value.contains(",") || value.contains("\"") || value.contains("\n")) {
+            return "\"" + value.replace("\"", "\"\"") + "\"";
+        }
+        return value;
+    }
+}

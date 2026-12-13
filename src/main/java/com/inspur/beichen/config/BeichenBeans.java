@@ -1,0 +1,114 @@
+package com.inspur.beichen.config;
+
+import com.inspur.beichen.audit.AuditFilter;
+import com.inspur.beichen.audit.AuditStore;
+import com.inspur.beichen.auth.AuthFilter;
+import com.inspur.beichen.auth.AuthService;
+import com.inspur.beichen.auth.TokenService;
+import com.inspur.beichen.log.VictoriaLogsClient;
+import com.inspur.beichen.metrics.RemoteWriteClient;
+import com.inspur.beichen.metrics.VmQueryClient;
+import com.inspur.beichen.web.BodyLimitFilter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.util.HexFormat;
+
+@Configuration
+public class BeichenBeans {
+
+    private static final Logger LOG = LoggerFactory.getLogger(BeichenBeans.class);
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    @Bean
+    public LegacyConfig legacyConfig(@Value("${beichen.config-file:./server.yaml}") String path) throws IOException {
+        LegacyConfig cfg = new LegacyConfigLoader().load(java.nio.file.Path.of(path));
+        LegacyConfig.Auth auth = cfg.auth();
+        if (auth.enabled() && isBlank(auth.secret())) {
+            auth = new LegacyConfig.Auth(true, auth.username(), auth.password(), randomSecret());
+            LOG.warn("auth.secret 未配置，已自动生成随机密钥（重启后登录失效，建议写入配置固定）");
+        }
+        LegacyConfig.AgentAuth agentAuth = cfg.agentAuth();
+        if (agentAuth.enabled() && isBlank(agentAuth.secret())) {
+            agentAuth = new LegacyConfig.AgentAuth(true, randomSecret());
+            LOG.warn("agentAuth.secret 未配置，已自动生成随机密钥（重启会变，建议写入配置固定）");
+        }
+        return new LegacyConfig(cfg.listen(), cfg.tsdb(), cfg.database(), auth, agentAuth,
+                cfg.logVictoriaLogs(), cfg.auditKeyFile(), cfg.webDir(), cfg.offlineTimeout());
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static String randomSecret() {
+        byte[] bytes = new byte[32];
+        RANDOM.nextBytes(bytes);
+        return HexFormat.of().formatHex(bytes);
+    }
+
+    @Bean
+    public LegacyConfig.Auth authConfig(LegacyConfig cfg) {
+        return cfg.auth();
+    }
+
+    @Bean
+    public LegacyConfig.AgentAuth agentAuthConfig(LegacyConfig cfg) {
+        return cfg.agentAuth();
+    }
+
+    @Bean
+    public TokenService tokenService(LegacyConfig cfg) {
+        return new TokenService(cfg.auth().secret());
+    }
+
+    @Bean
+    public FilterRegistrationBean<AuthFilter> authFilter(AuthService auth) {
+        FilterRegistrationBean<AuthFilter> reg = new FilterRegistrationBean<>(new AuthFilter(auth));
+        reg.addUrlPatterns("/*");
+        reg.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
+        return reg;
+    }
+
+    @Bean
+    public FilterRegistrationBean<AuditFilter> auditFilter(AuditStore audit) {
+        FilterRegistrationBean<AuditFilter> reg = new FilterRegistrationBean<>(new AuditFilter(audit));
+        reg.addUrlPatterns("/*");
+        reg.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
+        return reg;
+    }
+
+    @Bean
+    public FilterRegistrationBean<BodyLimitFilter> reportBodyLimit(LegacyConfig cfg) {
+        long logMax = cfg.logVictoriaLogs().maxBodyBytes() > 0
+                ? cfg.logVictoriaLogs().maxBodyBytes() : 4L << 20;
+        FilterRegistrationBean<BodyLimitFilter> reg =
+                new FilterRegistrationBean<>(new BodyLimitFilter(logMax * 4));
+        reg.addUrlPatterns("/api/v1/report");
+        reg.setOrder(Ordered.HIGHEST_PRECEDENCE + 15);
+        return reg;
+    }
+
+    @Bean
+    public RemoteWriteClient remoteWriteClient(LegacyConfig cfg) {
+        return new RemoteWriteClient(cfg.tsdb().addr(), cfg.tsdb().writePath(), cfg.tsdb().writeTimeout());
+    }
+
+    @Bean
+    public VmQueryClient vmQueryClient(LegacyConfig cfg) {
+        return new VmQueryClient(cfg.tsdb().queryAddr(), cfg.tsdb().queryPath(),
+                cfg.tsdb().queryRangePath(), cfg.tsdb().queryTimeout());
+    }
+
+    @Bean
+    public VictoriaLogsClient victoriaLogsClient(LegacyConfig cfg) {
+        return new VictoriaLogsClient(cfg.logVictoriaLogs());
+    }
+}

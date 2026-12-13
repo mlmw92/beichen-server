@@ -1,0 +1,28 @@
+listen: ":18080"
+tsdb:
+  backend: victoriametrics
+  addr: "http://127.0.0.1:8428"
+  writeTimeout: 10
+  queryTimeout: 30
+database:
+  driver: mysql
+  dsn: "user:password@tcp(127.0.0.1:3306)/yingzhao?parseTime=true"
+  maxOpenConns: 20
+  maxIdleConns: 10
+  connMaxLifetimeSeconds: 1800
+  masterKeyFile: "./master.key"
+auditKeyFile: "./audit.key"
+logVictoriaLogs:
+  addr: "http://127.0.0.1:9428"
+  writeTimeout: 10
+  queryTimeout: 30
+  maxBodyBytes: 4194304
+  uploadRateBps: 1048576
+auth:
+  enabled: false
+  username: admin
+  password: ""
+  secret: "change-me"
+agentAuth:
+  enabled: false
+  secret: ""

@@ -1,0 +1,10 @@
+spring:
+  application:
+    name: beichen-server
+  main:
+    banner-mode: off
+server:
+  port: ${BEICHEN_PORT:18080}
+  shutdown: graceful
+beichen:
+  config-file: ${BEICHEN_CONFIG:./server.yaml}

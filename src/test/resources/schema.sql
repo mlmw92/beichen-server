@@ -1,0 +1,120 @@
+CREATE TABLE IF NOT EXISTS nodes (
+    hostname VARCHAR(255) PRIMARY KEY,
+    mode VARCHAR(64),
+    display_name VARCHAR(255),
+    ip VARCHAR(64),
+    os VARCHAR(128),
+    arch VARCHAR(64),
+    group_name VARCHAR(128),
+    labels TEXT,
+    version VARCHAR(64),
+    host_info TEXT,
+    log_sources TEXT,
+    status VARCHAR(32),
+    last_seen BIGINT,
+    created_at BIGINT,
+    updated_at BIGINT
+);
+
+CREATE TABLE IF NOT EXISTS node_groups (
+    name VARCHAR(128) PRIMARY KEY,
+    description VARCHAR(255),
+    created_at BIGINT
+);
+
+CREATE TABLE IF NOT EXISTS config_documents (
+    namespace VARCHAR(64) PRIMARY KEY,
+    version BIGINT NOT NULL DEFAULT 1,
+    payload TEXT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    updated_by VARCHAR(128) NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    time_ms BIGINT NOT NULL,
+    user_name VARCHAR(191) NOT NULL DEFAULT '',
+    method VARCHAR(32) NOT NULL DEFAULT '',
+    path VARCHAR(1024) NOT NULL DEFAULT '',
+    status INT NOT NULL DEFAULT 0,
+    remote_ip VARCHAR(64) NOT NULL DEFAULT '',
+    source_loc VARCHAR(191) NOT NULL DEFAULT '',
+    succeeded TINYINT NOT NULL DEFAULT 0,
+    category VARCHAR(128) NOT NULL DEFAULT '',
+    action VARCHAR(191) NOT NULL DEFAULT '',
+    detail TEXT NOT NULL,
+    request_id VARCHAR(64) NOT NULL DEFAULT '',
+    seq BIGINT NOT NULL DEFAULT 0,
+    prev_hash VARCHAR(64) NOT NULL DEFAULT '',
+    hash VARCHAR(64) NOT NULL DEFAULT '',
+    key_fp VARCHAR(64) NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS audit_chain (
+    id INT PRIMARY KEY,
+    seq BIGINT NOT NULL DEFAULT 0,
+    hash VARCHAR(64) NOT NULL DEFAULT '',
+    key_fingerprint VARCHAR(64) NOT NULL DEFAULT '',
+    updated_ms BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ops_tasks (
+    id VARCHAR(64) PRIMARY KEY,
+    batch_id VARCHAR(64) NOT NULL DEFAULT '',
+    node VARCHAR(255) NOT NULL DEFAULT '',
+    kind VARCHAR(64) NOT NULL DEFAULT '',
+    state VARCHAR(32) NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL DEFAULT 0,
+    done_at BIGINT NOT NULL DEFAULT 0,
+    task_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ops_meta (
+    `key` VARCHAR(64) PRIMARY KEY,
+    `value` TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ops_caps (
+    node VARCHAR(255) PRIMARY KEY,
+    kinds TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_types (
+    `key` VARCHAR(64) PRIMARY KEY,
+    title VARCHAR(255) NOT NULL DEFAULT '',
+    builtin TINYINT NOT NULL DEFAULT 0,
+    `schema` TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    type_key VARCHAR(64) NOT NULL,
+    natural_key VARCHAR(255) NOT NULL,
+    name VARCHAR(255) NOT NULL DEFAULT '',
+    node VARCHAR(255) NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    UNIQUE(type_key, natural_key)
+);
+
+CREATE TABLE IF NOT EXISTS asset_attrs (
+    asset_id BIGINT NOT NULL,
+    `key` VARCHAR(128) NOT NULL,
+    `value` TEXT NOT NULL,
+    source VARCHAR(32) NOT NULL,
+    updated_at BIGINT NOT NULL,
+    updated_by VARCHAR(128) NOT NULL DEFAULT '',
+    PRIMARY KEY(asset_id, `key`, source)
+);
+
+CREATE TABLE IF NOT EXISTS asset_ignored (
+    asset_id BIGINT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    ignored_by VARCHAR(128) NOT NULL DEFAULT '',
+    ignored_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_seen (
+    asset_id BIGINT PRIMARY KEY,
+    last_seen_at BIGINT NOT NULL
+);

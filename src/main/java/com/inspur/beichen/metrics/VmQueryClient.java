@@ -1,0 +1,106 @@
+package com.inspur.beichen.metrics;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.*;
+
+public class VmQueryClient {
+
+    private final String queryUrl;
+    private final String queryRangeUrl;
+    private final Duration timeout;
+    private final HttpClient http = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+    private final ObjectMapper om = new ObjectMapper();
+
+    public VmQueryClient(String baseUrl, String queryPath, String queryRangePath, int timeoutSeconds) {
+        String base = baseUrl.replaceAll("/+$", "");
+        this.queryUrl = base + queryPath;
+        this.queryRangeUrl = base + queryRangePath;
+        this.timeout = Duration.ofSeconds(timeoutSeconds);
+    }
+
+    public List<Series> queryRange(String node, String metric, Map<String, String> labels,
+                                   long startMs, long endMs, long stepMs) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("query", promql(node, metric, labels));
+        params.put("start", String.valueOf(startMs / 1000.0));
+        params.put("end", String.valueOf(endMs / 1000.0));
+        params.put("step", String.valueOf(Math.max(1, stepMs / 1000)));
+        return getSeries(queryRangeUrl, params, "values");
+    }
+
+    public List<Series> queryInstant(String node, String metric, Map<String, String> labels) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("query", promql(node, metric, labels));
+        return getSeries(queryUrl, params, "value");
+    }
+
+    private List<Series> getSeries(String url, Map<String, String> params, String valueField) {
+        try {
+            String query = params.entrySet().stream()
+                    .map(e -> encode(e.getKey()) + "=" + encode(e.getValue()))
+                    .reduce((a, b) -> a + "&" + b).orElse("");
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url + "?" + query))
+                    .timeout(timeout).GET().build();
+            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() / 100 != 2) {
+                throw new RuntimeException("时序库查询失败: HTTP " + resp.statusCode());
+            }
+            JsonNode root = om.readTree(resp.body());
+            List<Series> out = new ArrayList<>();
+            for (JsonNode item : root.path("data").path("result")) {
+                Map<String, String> labels = new LinkedHashMap<>();
+                item.path("metric").fields().forEachRemaining(e -> labels.put(e.getKey(), e.getValue().asText()));
+                List<Point> points = new ArrayList<>();
+                JsonNode values = item.path(valueField);
+                if (values.isArray()) {
+                    for (JsonNode v : values) {
+                        if (v.isArray() && v.size() == 2) {
+                            points.add(new Point((long) (v.get(0).asDouble() * 1000), v.get(1).asDouble()));
+                        }
+                    }
+                }
+                out.add(new Series(labels, points));
+            }
+            return out;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("时序库查询失败", e);
+        }
+    }
+
+    private static String promql(String node, String metric, Map<String, String> labels) {
+        List<String> parts = new ArrayList<>();
+        if (node != null && !node.isBlank()) {
+            parts.add("node=\"" + escape(node) + "\"");
+        }
+        if (labels != null) {
+            for (Map.Entry<String, String> e : labels.entrySet()) {
+                if (!"node".equals(e.getKey())) {
+                    parts.add(e.getKey() + "=\"" + escape(e.getValue()) + "\"");
+                }
+            }
+        }
+        return parts.isEmpty() ? metric : metric + "{" + String.join(",", parts) + "}";
+    }
+
+    private static String escape(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+}
