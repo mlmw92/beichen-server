@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 阈值告警评估：条件持续 For 时长后触发，条件消失后恢复；
  * 作用分组/范围、静默、周期静默与停用规则都不产生事件。
  */
-class ThresholdEvaluatorTest {
+class AlertEvaluatorTest {
 
     private final AtomicLong clock = new AtomicLong(1_700_000_000_000L);
     private final RuleStoreTest.FakeStore rulesDoc = new RuleStoreTest.FakeStore();
@@ -35,20 +35,26 @@ class ThresholdEvaluatorTest {
     private final RecordingStore events = new RecordingStore();
     private final NodeRegistry nodes = new NodeRegistry(new MemoryNodeStore());
     private RuleStore rules;
-    private ThresholdEvaluator evaluator;
+    private AlertEvaluator evaluator;
 
     @BeforeEach
     void setUp() {
         new ConfigDocumentPersister(rulesDoc, RuleStore.NAMESPACE, null, "yaml")
                 .save("[]".getBytes(StandardCharsets.UTF_8), "test");
+        // 标记全部内置规则已播种：评估器测试只关心自己创建的规则，
+        // 否则默认规则（如「主机离线」）会一起参与评估，干扰事件计数。
+        StringBuilder seeded = new StringBuilder();
+        for (String name : AlertTemplates.seededNames()) {
+            seeded.append("- ").append(name).append('\n');
+        }
         new ConfigDocumentPersister(seedDoc, RuleStore.SEED_NAMESPACE, null, "yaml")
-                .save("- 安全事件\n".getBytes(StandardCharsets.UTF_8), "test");
+                .save(seeded.toString().getBytes(StandardCharsets.UTF_8), "test");
         rules = new RuleStore(
                 new ConfigDocumentPersister(rulesDoc, RuleStore.NAMESPACE, null, "yaml"),
                 new ConfigDocumentPersister(seedDoc, RuleStore.SEED_NAMESPACE, null, "yaml"),
                 clock::get);
         registerNode("n1", "prod", "10.0.0.1");
-        evaluator = new ThresholdEvaluator(rules, nodes, vm, events, clock::get);
+        evaluator = new AlertEvaluator(rules, nodes, vm, events, clock::get);
     }
 
     private void registerNode(String hostname, String group, String ip) {
@@ -178,6 +184,98 @@ class ThresholdEvaluatorTest {
         assertTrue(ev.message().contains("规则已停用或删除"));
     }
 
+    @Test
+    void nodeOfflineFiresAfterForAndResolvesWhenOnline() {
+        rules.create(AlertRule.builder().name("主机离线").type("node_offline")
+                .severity("critical").forDuration("5m").scope("all").enabled(true).build());
+        Node node = nodes.get("n1").orElseThrow();
+        node.status = "offline";
+        node.lastSeen = clock.get() - 120_000;
+
+        assertEquals(0, evaluator.evaluateOnce());
+        clock.addAndGet(5 * 60_000);
+        assertEquals(1, evaluator.evaluateOnce());
+
+        AlertEvent fired = events.added.get(0);
+        assertEquals("firing", fired.state());
+        assertEquals("n1", fired.node());
+        assertEquals(0, fired.value());
+        assertTrue(fired.message().contains("已离线"));
+        assertTrue(fired.message().contains("最近心跳"));
+
+        node.status = "online";
+        clock.addAndGet(15_000);
+        assertEquals(1, evaluator.evaluateOnce());
+        AlertEvent resolved = events.added.get(1);
+        assertEquals("resolved", resolved.state());
+        assertTrue(resolved.message().contains("恢复正常在线"));
+    }
+
+    @Test
+    void promqlFiresPerSeriesAndResolvesWhenSeriesDisappears() {
+        rules.create(AlertRule.builder().name("PromQL 规则").type("promql").expr("up == 0")
+                .severity("warning").forDuration("0s").scope("all").enabled(true).build());
+        vm.promql = List.of(new Series(new LinkedHashMap<>(Map.of("node", "n1", "job", "api")),
+                List.of(new Point(clock.get(), 95))));
+
+        assertEquals(1, evaluator.evaluateOnce());
+        AlertEvent fired = events.added.get(0);
+        assertEquals("firing", fired.state());
+        assertEquals("n1", fired.node());
+        assertEquals("up == 0", fired.metric());
+        assertEquals(95, fired.value());
+        assertTrue(fired.message().contains("命中"));
+        assertTrue(fired.message().contains("job=api"));
+
+        vm.promql = List.of();
+        assertEquals(1, evaluator.evaluateOnce());
+        AlertEvent resolved = events.added.get(1);
+        assertEquals("resolved", resolved.state());
+        assertTrue(resolved.message().contains("已恢复"));
+    }
+
+    @Test
+    void promqlQueryFailureKeepsPreviousState() {
+        rules.create(AlertRule.builder().name("PromQL 规则").type("promql").expr("up == 0")
+                .severity("warning").forDuration("0s").scope("all").enabled(true).build());
+        vm.promql = List.of(new Series(new LinkedHashMap<>(Map.of("node", "n1")),
+                List.of(new Point(clock.get(), 1))));
+        assertEquals(1, evaluator.evaluateOnce());
+
+        vm.promqlError = new RuntimeException("时序库抖动");
+        assertEquals(0, evaluator.evaluateOnce(), "查询失败既不触发也不恢复");
+
+        vm.promqlError = null;
+        vm.promql = List.of();
+        assertEquals(1, evaluator.evaluateOnce(), "下一轮正常查询后才恢复");
+        assertEquals("resolved", events.added.get(1).state());
+    }
+
+    @Test
+    void promqlSeriesWithoutNodeBypassesNodeScope() {
+        rules.create(AlertRule.builder().name("PromQL 规则").type("promql").expr("sum(up) == 0")
+                .severity("warning").forDuration("0s").scope("specified")
+                .nodes(List.of("n2")).enabled(true).build());
+        vm.promql = List.of(new Series(new LinkedHashMap<>(), List.of(new Point(clock.get(), 1))));
+
+        assertEquals(1, evaluator.evaluateOnce(), "集群级序列不受节点范围限制");
+        assertTrue(events.added.get(0).message().contains("(全局)"));
+    }
+
+    @Test
+    void promqlTruncatesAtTwoHundredSeries() {
+        rules.create(AlertRule.builder().name("PromQL 规则").type("promql").expr("up == 0")
+                .severity("warning").forDuration("0s").scope("all").enabled(true).build());
+        List<Series> many = new ArrayList<>();
+        for (int i = 0; i < 250; i++) {
+            many.add(new Series(new LinkedHashMap<>(Map.of("node", "n1", "i", String.valueOf(i))),
+                    List.of(new Point(clock.get(), 1))));
+        }
+        vm.promql = many;
+
+        assertEquals(200, evaluator.evaluateOnce(), "单轮最多处理 200 条序列");
+    }
+
     /** 只记录事件，不写时序库。 */
     static class RecordingStore extends AlertEventStore {
         final List<AlertEvent> added = new ArrayList<>();
@@ -195,6 +293,8 @@ class ThresholdEvaluatorTest {
 
     static class FakeVm extends VmQueryClient {
         final Map<String, List<Series>> samples = new LinkedHashMap<>();
+        List<Series> promql = List.of();
+        RuntimeException promqlError;
 
         FakeVm() {
             super("http://localhost:1", "/api/v1/query", "/api/v1/query_range", 1);
@@ -203,6 +303,14 @@ class ThresholdEvaluatorTest {
         @Override
         public List<Series> queryInstant(String node, String metric, Map<String, String> labels) {
             return samples.getOrDefault(metric, List.of());
+        }
+
+        @Override
+        public List<Series> queryExpr(String expr) {
+            if (promqlError != null) {
+                throw promqlError;
+            }
+            return promql;
         }
 
         @Override

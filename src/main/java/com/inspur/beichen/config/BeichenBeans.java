@@ -2,7 +2,7 @@ package com.inspur.beichen.config;
 
 import com.inspur.beichen.alert.AlertEventStore;
 import com.inspur.beichen.alert.RuleStore;
-import com.inspur.beichen.alert.ThresholdEvaluator;
+import com.inspur.beichen.alert.AlertEvaluator;
 import com.inspur.beichen.audit.AuditFilter;
 import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
@@ -127,9 +127,9 @@ public class BeichenBeans {
     }
 
     @Bean
-    public ThresholdEvaluator thresholdEvaluator(RuleStore rules, NodeRegistry nodes,
-                                                 VmQueryClient vm, AlertEventStore events) {
-        return new ThresholdEvaluator(rules, nodes, vm, events, System::currentTimeMillis);
+    public AlertEvaluator alertEvaluator(RuleStore rules, NodeRegistry nodes,
+                                         VmQueryClient vm, AlertEventStore events) {
+        return new AlertEvaluator(rules, nodes, vm, events, System::currentTimeMillis);
     }
 
     @Bean

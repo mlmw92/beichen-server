@@ -14,9 +14,9 @@ public class AlertScheduler {
 
     private static final Logger LOG = LoggerFactory.getLogger(AlertScheduler.class);
 
-    private final ThresholdEvaluator evaluator;
+    private final AlertEvaluator evaluator;
 
-    public AlertScheduler(ThresholdEvaluator evaluator) {
+    public AlertScheduler(AlertEvaluator evaluator) {
         this.evaluator = evaluator;
     }
 

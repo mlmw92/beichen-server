@@ -11,7 +11,9 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -23,15 +25,19 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 /**
- * 阈值告警评估：逐节点 × 实例比较指标与阈值，条件持续 for 时长后触发，条件消失后恢复。
+ * 告警评估：每轮遍历启用规则，按类型分派到对应评估逻辑，条件持续 for 时长后触发，
+ * 条件消失后恢复。
  *
- * <p>本轮只覆盖传统阈值规则（type 为空或 threshold）；主机离线、服务离线、
- * 主从切换、集群故障、安全事件与 PromQL 规则由后续评估器补齐。</p>
+ * <p>已覆盖传统阈值规则（type 为空或 threshold）、主机离线（node_offline）与
+ * PromQL 规则；服务离线、主从切换、集群故障与安全事件由后续评估器补齐。</p>
  */
-public class ThresholdEvaluator {
+public class AlertEvaluator {
 
-    private static final Logger LOG = LoggerFactory.getLogger(ThresholdEvaluator.class);
+    private static final Logger LOG = LoggerFactory.getLogger(AlertEvaluator.class);
     private static final AtomicLong EVENT_SEQ = new AtomicLong();
+    private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /** 单轮 PromQL 规则最多评估的序列数，防止一条宽表达式拖垮整轮评估。 */
+    static final int MAX_PROMQL_SERIES = 200;
 
     private static final class State {
         long aboveSince;
@@ -49,7 +55,7 @@ public class ThresholdEvaluator {
     private final LongSupplier clock;
     private final Map<String, State> states = new HashMap<>();
 
-    public ThresholdEvaluator(RuleStore rules, NodeRegistry nodes, VmQueryClient vm,
+    public AlertEvaluator(RuleStore rules, NodeRegistry nodes, VmQueryClient vm,
                               AlertEventStore events, LongSupplier clock) {
         this.rules = rules;
         this.nodes = nodes;
@@ -66,9 +72,11 @@ public class ThresholdEvaluator {
         int emitted = 0;
 
         for (AlertRule rule : all) {
-            if (!rule.enabled() || !isThreshold(rule)) {
+            if (!rule.enabled()) {
                 continue;
             }
+            // 启用即视为活跃：静默只停止评估，不应关闭已有的 firing 告警。
+            active.add(rule.id());
             if (rule.silenced()) {
                 if (rule.silenceUntil() == null || rule.silenceUntil() == 0 || now < rule.silenceUntil()) {
                     continue;
@@ -84,41 +92,170 @@ public class ThresholdEvaluator {
             if (inQuietPeriod(rule.quietPeriods(), now)) {
                 continue;
             }
-            active.add(rule.id());
-
-            for (Node node : nodes.listHostNodes()) {
-                if (!matchesGroup(rule.group(), node.group) || !matchesScope(rule, node.hostname)) {
-                    continue;
-                }
-                for (Sample sample : latestSamples(node.hostname, rule.metric())) {
-                    String key = rule.id() + "|" + node.hostname + "|" + sample.instance();
-                    State state = states.computeIfAbsent(key, k -> new State());
-                    state.rule = rule;
-                    boolean cond = compare(rule.operator(), sample.value(), rule.threshold());
-                    if (cond) {
-                        if (state.aboveSince == 0) {
-                            state.aboveSince = now;
-                        }
-                        if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
-                            state.firing = true;
-                            events.add(fireEvent(rule, node, sample, now));
-                            emitted++;
-                        }
-                    } else {
-                        if (state.firing) {
-                            state.firing = false;
-                            events.add(resolveEvent(rule, node, sample.instance(), sample.value(), now,
-                                    "节点 " + node.hostname + " 指标 " + conditionMetric(rule)
-                                            + " 已恢复（规则：" + rule.name() + "）"));
-                            emitted++;
-                        }
-                        state.aboveSince = 0;
-                    }
-                }
-            }
+            String type = rule.type() == null ? "" : rule.type();
+            emitted += switch (type) {
+                case "", "threshold" -> evalThreshold(rule, now);
+                case "node_offline" -> evalNodeOffline(rule, now);
+                case "promql" -> evalPromql(rule, now);
+                // 服务离线、主从切换、集群故障、安全事件由后续评估器补齐。
+                default -> 0;
+            };
         }
 
         emitted += closeInactiveRules(active, now);
+        return emitted;
+    }
+
+    /** 传统阈值规则：逐节点 × 实例比较指标与阈值。 */
+    private int evalThreshold(AlertRule rule, long now) {
+        int emitted = 0;
+        for (Node node : nodes.listHostNodes()) {
+            if (!matchesGroup(rule.group(), node.group) || !matchesScope(rule, node.hostname)) {
+                continue;
+            }
+            for (Sample sample : latestSamples(node.hostname, rule.metric())) {
+                String key = rule.id() + "|" + node.hostname + "|" + sample.instance();
+                State state = states.computeIfAbsent(key, k -> new State());
+                state.rule = rule;
+                boolean cond = compare(rule.operator(), sample.value(), rule.threshold());
+                if (cond) {
+                    if (state.aboveSince == 0) {
+                        state.aboveSince = now;
+                    }
+                    if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
+                        state.firing = true;
+                        events.add(fireEvent(rule, node, sample.instance(), sample.value(), now,
+                                triggerMessage(rule, node.hostname, sample.value())));
+                        emitted++;
+                    }
+                } else {
+                    if (state.firing) {
+                        state.firing = false;
+                        events.add(resolveEvent(rule, node, sample.instance(), sample.value(), now,
+                                "节点 " + node.hostname + " 指标 " + conditionMetric(rule)
+                                        + " 已恢复（规则：" + rule.name() + "）"));
+                        emitted++;
+                    }
+                    state.aboveSince = 0;
+                }
+            }
+        }
+        return emitted;
+    }
+
+    /** 主机离线规则：直接读取节点内存状态，离线持续 For 后触发，恢复在线即 resolve。 */
+    private int evalNodeOffline(AlertRule rule, long now) {
+        int emitted = 0;
+        for (Node node : nodes.listHostNodes()) {
+            if (!matchesGroup(rule.group(), node.group) || !matchesScope(rule, node.hostname)) {
+                continue;
+            }
+            String key = rule.id() + "|" + node.hostname + "|";
+            State state = states.computeIfAbsent(key, k -> new State());
+            state.rule = rule;
+            if ("offline".equals(node.status)) {
+                if (state.aboveSince == 0) {
+                    state.aboveSince = now;
+                }
+                if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
+                    state.firing = true;
+                    events.add(fireEvent(rule, node, "", 0, now,
+                            "主机 " + node.hostname + " 已离线（Status=offline，最近心跳 "
+                                    + formatTs(node.lastSeen) + "）"));
+                    emitted++;
+                }
+            } else {
+                if (state.firing) {
+                    state.firing = false;
+                    events.add(resolveEvent(rule, node, "", 0, now,
+                            "主机 " + node.hostname + " 已恢复正常在线"));
+                    emitted++;
+                }
+                state.aboveSince = 0;
+            }
+        }
+        return emitted;
+    }
+
+    /**
+     * PromQL 规则：表达式返回的每条序列就是一条告警实例，序列存在即触发、消失即恢复。
+     * 条件写在表达式里，因此不再单独比较阈值。
+     */
+    private int evalPromql(AlertRule rule, long now) {
+        List<Series> series;
+        try {
+            series = vm.queryExpr(rule.expr());
+        } catch (RuntimeException e) {
+            // 查询失败保持上一轮状态：既不触发也不恢复，避免时序库抖动造成误恢复。
+            LOG.warn("PromQL 规则评估失败，保持上一轮状态: rule={}", rule.name(), e);
+            return 0;
+        }
+
+        // 先记录完整结果里出现过的序列，再截断：被截掉的序列只是本轮没评估，
+        // 不能当成「已消失」而恢复，否则多条序列争抢名额时会反复触发/恢复。
+        Set<String> seen = new HashSet<>();
+        for (Series s : series) {
+            Map<String, String> labels = s.labels() == null ? Map.of() : s.labels();
+            seen.add(rule.id() + "|" + labels.getOrDefault("node", "") + "|" + seriesIdentity(labels));
+        }
+
+        List<Series> evaluated = series;
+        if (evaluated.size() > MAX_PROMQL_SERIES) {
+            List<Series> sorted = new ArrayList<>(evaluated);
+            sorted.sort(Comparator.comparing(s -> seriesIdentity(
+                    s.labels() == null ? Map.of() : s.labels())));
+            evaluated = sorted.subList(0, MAX_PROMQL_SERIES);
+            LOG.warn("PromQL 结果超过上限，已截断: rule={}, count={}, limit={}",
+                    rule.name(), series.size(), MAX_PROMQL_SERIES);
+        }
+
+        int emitted = 0;
+        for (Series s : evaluated) {
+            Map<String, String> labels = s.labels() == null ? Map.of() : s.labels();
+            String nodeName = labels.getOrDefault("node", "");
+            Node node = null;
+            if (!nodeName.isEmpty()) {
+                // 带 node 标签的序列按节点归属，受规则的分组/范围约束；
+                // 不带 node 的是集群级序列，不受节点范围限制。
+                node = nodes.get(nodeName).orElse(null);
+                if (node == null || !matchesGroup(rule.group(), node.group)
+                        || !matchesScope(rule, nodeName)) {
+                    continue;
+                }
+            }
+            String id = seriesIdentity(labels);
+            String key = rule.id() + "|" + nodeName + "|" + id;
+            State state = states.computeIfAbsent(key, k -> new State());
+            state.rule = rule;
+            if (state.aboveSince == 0) {
+                state.aboveSince = now;
+            }
+            double value = lastValue(s);
+            if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
+                state.firing = true;
+                events.add(fireEvent(rule, node, id, value, now, promQLMessage(rule, id, value)));
+                emitted++;
+            }
+        }
+
+        // 本轮未出现的序列 = 已恢复；只扫描本规则的状态键，避免误伤其它规则。
+        String prefix = rule.id() + "|";
+        for (Map.Entry<String, State> entry : new ArrayList<>(states.entrySet())) {
+            String key = entry.getKey();
+            State state = entry.getValue();
+            if (!key.startsWith(prefix) || !state.firing || seen.contains(key)) {
+                continue;
+            }
+            String[] parts = key.split("\\|", 3);
+            String nodeName = parts.length > 1 ? parts[1] : "";
+            String id = parts.length > 2 ? parts[2] : "";
+            Node node = nodeName.isEmpty() ? null : nodes.get(nodeName).orElse(null);
+            state.firing = false;
+            state.aboveSince = 0;
+            events.add(resolveEvent(rule, node, id, 0, now,
+                    "PromQL 规则「" + rule.name() + "」已恢复：" + displaySeriesId(id)));
+            emitted++;
+        }
         return emitted;
     }
 
@@ -156,22 +293,23 @@ public class ThresholdEvaluator {
         return emitted;
     }
 
-    private AlertEvent fireEvent(AlertRule rule, Node node, Sample sample, long now) {
+    private AlertEvent fireEvent(AlertRule rule, Node node, String instance, double value,
+                                 long now, String message) {
         return AlertEvent.builder()
                 .id(genEventId())
                 .ruleId(rule.id())
                 .ruleName(rule.name())
                 .ruleType(rule.type() == null || rule.type().isEmpty() ? null : rule.type())
-                .node(node.hostname)
-                .nodeIp(node.ip)
-                .instance(sample.instance())
+                .node(node == null ? "" : node.hostname)
+                .nodeIp(node == null ? null : node.ip)
+                .instance(instance)
                 .metric(conditionMetric(rule))
-                .value(sample.value())
+                .value(value)
                 .operator(rule.operator())
                 .threshold(rule.threshold())
                 .severity(rule.severity())
                 .state(AlertEvent.STATE_FIRING)
-                .message(triggerMessage(rule, node.hostname, sample.value()))
+                .message(message)
                 .startsAt(now)
                 .notify(rule.notifyChannels())
                 .build();
@@ -184,8 +322,8 @@ public class ThresholdEvaluator {
                 .ruleId(rule.id())
                 .ruleName(rule.name())
                 .ruleType(rule.type() == null || rule.type().isEmpty() ? null : rule.type())
-                .node(node.hostname)
-                .nodeIp(node.ip)
+                .node(node == null ? "" : node.hostname)
+                .nodeIp(node == null ? null : node.ip)
                 .instance(instance)
                 .metric(conditionMetric(rule))
                 .value(value)
@@ -226,9 +364,51 @@ public class ThresholdEvaluator {
         return out;
     }
 
-    private static boolean isThreshold(AlertRule rule) {
-        String type = rule.type();
-        return type == null || type.isEmpty() || "threshold".equals(type);
+    /** 取序列最新点的值；没有点时按 0 处理。 */
+    static double lastValue(Series series) {
+        Point latest = null;
+        if (series.points() != null) {
+            for (Point p : series.points()) {
+                if (latest == null || p.timestamp() > latest.timestamp()) {
+                    latest = p;
+                }
+            }
+        }
+        return latest == null ? 0 : latest.value();
+    }
+
+    /** 序列身份：标签按 key 排序后以 k=v 逗号连接，保证同一序列每轮稳定。 */
+    static String seriesIdentity(Map<String, String> labels) {
+        if (labels == null || labels.isEmpty()) {
+            return "";
+        }
+        List<String> keys = new ArrayList<>(labels.keySet());
+        keys.sort(Comparator.naturalOrder());
+        StringBuilder sb = new StringBuilder();
+        for (String key : keys) {
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            sb.append(key).append('=').append(labels.get(key));
+        }
+        return sb.toString();
+    }
+
+    static String displaySeriesId(String id) {
+        return id == null || id.isEmpty() ? "(全局)" : id;
+    }
+
+    static String promQLMessage(AlertRule rule, String id, double value) {
+        return "PromQL 规则「" + rule.name() + "」命中：" + displaySeriesId(id)
+                + " = " + formatFloat(value);
+    }
+
+    static String formatTs(long millis) {
+        if (millis <= 0) {
+            return "未知";
+        }
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.systemDefault())
+                .format(TS_FORMAT);
     }
 
     private static boolean matchesGroup(String ruleGroup, String nodeGroup) {
