@@ -1,0 +1,307 @@
+package com.inspur.beichen.alert;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+/**
+ * 告警通知派发：按规则声明的渠道发送，未启用或未声明的渠道跳过。
+ *
+ * <p>与 Go 版一致，通知失败只记日志、不影响告警入库；邮件测试接口会把
+ * SMTP 错误原样返回给调用方，便于排查配置。</p>
+ */
+public class Notifier implements Consumer<AlertEvent> {
+
+    private static final Logger LOG = LoggerFactory.getLogger(Notifier.class);
+    private static final DateTimeFormatter TIME = DateTimeFormatter
+            .ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Duration TIMEOUT = Duration.ofSeconds(10);
+
+    private final NotifyStore store;
+    private final HttpClient http;
+    private final MailTransport mail;
+    private final Executor executor;
+
+    public Notifier(NotifyStore store) {
+        this(store, HttpClient.newBuilder()
+                        .version(HttpClient.Version.HTTP_1_1)
+                        .connectTimeout(TIMEOUT)
+                        .build(),
+                new SmtpMailTransport(), defaultExecutor());
+    }
+
+    Notifier(NotifyStore store, HttpClient http, MailTransport mail, Executor executor) {
+        this.store = store;
+        this.http = http;
+        this.mail = mail;
+        this.executor = executor;
+    }
+
+    private static Executor defaultExecutor() {
+        return Executors.newFixedThreadPool(2, r -> {
+            Thread t = new Thread(r, "alert-notify");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    /** 异步派发，评估线程不被外部 HTTP/SMTP 阻塞。 */
+    @Override
+    public void accept(AlertEvent event) {
+        executor.execute(() -> dispatch(event));
+    }
+
+    /** 同步派发，供测试与需要确定性的调用方使用。 */
+    public void dispatch(AlertEvent event) {
+        List<String> channels = event.notifyChannels();
+        if (channels == null || channels.isEmpty()) {
+            return;
+        }
+        NotifyConfig cfg = store.get();
+        for (String channel : channels) {
+            try {
+                switch (channel) {
+                    case "email" -> {
+                        if (cfg.email.enabled) {
+                            sendEmail(cfg.email, event);
+                        }
+                    }
+                    case "webhook" -> {
+                        if (cfg.webhook.enabled) {
+                            sendWebhook(cfg.webhook, event);
+                        }
+                    }
+                    case "dingtalk" -> {
+                        if (cfg.dingtalk.enabled) {
+                            sendDingTalk(cfg.dingtalk, event);
+                        }
+                    }
+                    case "feishu" -> {
+                        if (cfg.feishu.enabled) {
+                            sendFeishu(cfg.feishu, event);
+                        }
+                    }
+                    case "wecom" -> {
+                        if (cfg.wecom.enabled) {
+                            sendWeCom(cfg.wecom, event);
+                        }
+                    }
+                    default -> LOG.warn("未知通知渠道: {}", channel);
+                }
+            } catch (Exception e) {
+                LOG.warn("通知发送失败: channel={}, rule={}, event={}", channel,
+                        event.ruleName(), event.id(), e);
+            }
+        }
+    }
+
+    /** 发送一封测试邮件；邮件渠道未启用时抛出可直接展示给用户的错误。 */
+    public void sendTestEmail() throws Exception {
+        NotifyConfig cfg = store.get();
+        if (!cfg.email.enabled) {
+            throw new IllegalStateException("邮件渠道未启用或未配置（请先在「通知配置」中开启并保存）");
+        }
+        AlertEvent test = AlertEvent.builder()
+                .id("test-" + System.currentTimeMillis())
+                .ruleId("test-rule")
+                .ruleName("测试邮件")
+                .node("manual")
+                .metric("test")
+                .operator(">=")
+                .severity("info")
+                .state(AlertEvent.STATE_FIRING)
+                .message("这是一封由用户手动触发的测试邮件，用于验证 SMTP 配置与链路")
+                .startsAt(System.currentTimeMillis())
+                .build();
+        sendEmail(cfg.email, test);
+    }
+
+    private void sendEmail(NotifyConfig.Email cfg, AlertEvent event) throws Exception {
+        String subject = "[监控告警][" + severityLabel(event.severity()) + "] " + event.ruleName();
+        String body = "告警事件\n"
+                + "节点: " + event.node() + "\n"
+                + "节点 IP: " + ipOrDash(event.nodeIp()) + "\n"
+                + "规则: " + event.ruleName() + "\n"
+                + "指标: " + event.metric() + "\n"
+                + "触发值: " + number(event.value()) + " " + event.operator()
+                + " 阈值 " + number(event.threshold()) + "\n"
+                + "状态: " + stateLabel(event.state()) + "\n"
+                + "时间: " + time(event.startsAt()) + "\n"
+                + "描述: " + event.message() + "\n";
+        mail.send(cfg, subject, body);
+    }
+
+    private void sendWebhook(NotifyConfig.Webhook cfg, AlertEvent event) throws Exception {
+        String payload = JSON.writeValueAsString(event);
+        for (String url : cfg.urls) {
+            postJson(url, payload);
+        }
+    }
+
+    private void sendDingTalk(NotifyConfig.DingTalk cfg, AlertEvent event) throws Exception {
+        long ts = System.currentTimeMillis();
+        String sign = cfg.secret == null || cfg.secret.isEmpty()
+                ? "" : hmacBase64(cfg.secret, ts + "\n" + cfg.secret);
+        Map<String, Object> markdown = new LinkedHashMap<>();
+        markdown.put("title", "监控告警");
+        markdown.put("text", alertMarkdown(event));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("msgtype", "markdown");
+        payload.put("markdown", markdown);
+        if (!cfg.atMobiles.isEmpty()) {
+            payload.put("at", Map.of("atMobiles", cfg.atMobiles));
+        }
+        for (String base : cfg.urls) {
+            String url = base;
+            if (!sign.isEmpty()) {
+                url = base + (base.contains("?") ? "&" : "?") + "timestamp=" + ts
+                        + "&sign=" + URLEncoder.encode(sign, StandardCharsets.UTF_8);
+            }
+            postJson(url, JSON.writeValueAsString(payload));
+        }
+    }
+
+    private void sendFeishu(NotifyConfig.Feishu cfg, AlertEvent event) throws Exception {
+        long ts = System.currentTimeMillis() / 1000;
+        String sign = cfg.secret == null || cfg.secret.isEmpty()
+                ? "" : hmacBase64(cfg.secret, ts + "\n" + cfg.secret);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("msg_type", "text");
+        payload.put("content", Map.of("text", alertText(event)));
+        if (!sign.isEmpty()) {
+            payload.put("timestamp", String.valueOf(ts));
+            payload.put("sign", sign);
+        }
+        String body = JSON.writeValueAsString(payload);
+        for (String url : cfg.urls) {
+            postJson(url, body);
+        }
+    }
+
+    private void sendWeCom(NotifyConfig.WeCom cfg, AlertEvent event) throws Exception {
+        Map<String, Object> content = new LinkedHashMap<>();
+        content.put("content", alertText(event));
+        if (!cfg.mentionedList.isEmpty()) {
+            content.put("mentioned_list", cfg.mentionedList);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("msgtype", "text");
+        payload.put("content", content);
+        String body = JSON.writeValueAsString(payload);
+        for (String url : cfg.urls) {
+            postJson(url, body);
+        }
+    }
+
+    /** POST JSON 并检查 HTTP 状态与机器人业务码（errcode/code）。 */
+    private void postJson(String url, String body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(TIMEOUT)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> response = http.send(request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() >= 300) {
+            throw new IllegalStateException("通知渠道返回 " + response.statusCode());
+        }
+        String responseBody = response.body();
+        if (responseBody == null || responseBody.isBlank()) {
+            return;
+        }
+        try {
+            JsonNode node = JSON.readTree(responseBody);
+            JsonNode errcode = node.get("errcode");
+            if (errcode != null && errcode.asInt() != 0) {
+                throw new IllegalStateException("通知渠道业务错误 errcode=" + errcode.asInt());
+            }
+            JsonNode code = node.get("code");
+            if (code != null && code.asInt() != 0) {
+                throw new IllegalStateException("通知渠道业务错误 code=" + code.asInt());
+            }
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            // 自定义 Webhook 网关常返回非 JSON；按 Go 版语义视为成功。
+        }
+    }
+
+    private static String hmacBase64(String secret, String data) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return Base64.getEncoder().encodeToString(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String alertText(AlertEvent e) {
+        return "[监控告警] 级别:" + e.severity() + " 状态:" + e.state() + "\n"
+                + "节点: " + e.node() + "\n"
+                + "规则: " + e.ruleName() + "\n"
+                + "指标: " + e.metric() + "\n"
+                + "触发值: " + number(e.value()) + " " + e.operator()
+                + " 阈值 " + number(e.threshold()) + "\n"
+                + "时间: " + time(e.startsAt()) + "\n"
+                + "描述: " + e.message();
+    }
+
+    private static String alertMarkdown(AlertEvent e) {
+        return "### 监控告警\n"
+                + "> **级别**: " + e.severity() + "  **状态**: " + e.state() + "\n"
+                + "> **节点**: " + e.node() + "\n"
+                + "> **规则**: " + e.ruleName() + "\n"
+                + "> **指标**: " + e.metric() + "\n"
+                + "> **触发值**: " + number(e.value()) + " " + e.operator()
+                + " 阈值 " + number(e.threshold()) + "\n"
+                + "> **时间**: " + time(e.startsAt()) + "\n"
+                + "> **描述**: " + e.message();
+    }
+
+    private static String severityLabel(String severity) {
+        return switch (severity) {
+            case "critical" -> "紧急";
+            case "warning" -> "警告";
+            case "info" -> "信息";
+            default -> severity;
+        };
+    }
+
+    private static String stateLabel(String state) {
+        return switch (state) {
+            case AlertEvent.STATE_FIRING -> "告警中";
+            case AlertEvent.STATE_RESOLVED -> "已恢复";
+            default -> state;
+        };
+    }
+
+    private static String ipOrDash(String ip) {
+        return ip == null || ip.isEmpty() ? "-" : ip;
+    }
+
+    private static String number(double value) {
+        return String.format(Locale.ROOT, "%.2f", value);
+    }
+
+    private static String time(long millis) {
+        return millis == 0 ? "" : TIME.format(Instant.ofEpochMilli(millis));
+    }
+}

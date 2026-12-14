@@ -458,6 +458,47 @@ class AlertEvaluatorTest {
         assertEquals(200, evaluator.evaluateOnce(), "单轮最多处理 200 条序列");
     }
 
+    @Test
+    void closingDeletedRuleKeepsNotificationChannels() {
+        AlertRule rule = createRule(AlertRule.builder().notify(List.of("webhook")));
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        rules.delete(rule.id());
+        clock.addAndGet(60_000);
+        evaluator.evaluateOnce();
+
+        assertEquals(1, notified.size());
+        assertEquals("resolved", notified.get(0).state());
+        assertEquals(List.of("webhook"), notified.get(0).notifyChannels(),
+                "规则删除后的关闭事件仍需按原渠道通知");
+    }
+
+    @Test
+    void notifiesListenerForFiringAndResolvedEvents() {
+        createRule(AlertRule.builder());
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+        assertEquals(1, notified.size());
+        assertEquals("firing", notified.get(0).state());
+        assertEquals("n1", notified.get(0).node());
+
+        sample("cpu_usage", 80);
+        clock.addAndGet(60_000);
+        evaluator.evaluateOnce();
+        assertEquals(2, notified.size());
+        assertEquals("resolved", notified.get(1).state());
+    }
+
     /** 只记录事件，不写时序库。 */
     static class RecordingStore extends AlertEventStore {
         final List<AlertEvent> added = new ArrayList<>();

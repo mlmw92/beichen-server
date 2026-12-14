@@ -24,6 +24,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -72,6 +73,9 @@ public class AlertEvaluator {
     /** 安全事件去重：rule|node|eventId 已按该规则处理过。 */
     private final Map<String, Long> securityRuleEvents = new HashMap<>();
     private SecurityEventQueue securityEvents;
+    /** 事件通知监听器；默认空实现，装配时指向通知派发器。 */
+    private Consumer<AlertEvent> eventListener = event -> {
+    };
 
     public AlertEvaluator(RuleStore rules, NodeRegistry nodes, VmQueryClient vm,
                               AlertEventStore events, LongSupplier clock) {
@@ -85,6 +89,22 @@ public class AlertEvaluator {
     /** 注入安全事件队列；未注入时安全事件规则不参与评估。 */
     public void setSecurityEvents(SecurityEventQueue securityEvents) {
         this.securityEvents = securityEvents;
+    }
+
+    /** 注入事件通知监听器；在事件写入存储之后调用，异常由监听器自行处理。 */
+    public void setEventListener(Consumer<AlertEvent> eventListener) {
+        this.eventListener = eventListener == null ? event -> {
+        } : eventListener;
+    }
+
+    /** 事件唯一出口：先落存储，再交给通知派发器；通知异常不影响评估主流程。 */
+    private void emit(AlertEvent event) {
+        events.add(event);
+        try {
+            eventListener.accept(event);
+        } catch (RuntimeException e) {
+            LOG.warn("告警事件通知派发失败: rule={}, event={}", event.ruleName(), event.id(), e);
+        }
     }
 
     /** 执行一轮评估，返回本轮产生的事件数（触发 + 恢复）。 */
@@ -150,14 +170,14 @@ public class AlertEvaluator {
                     }
                     if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                         state.firing = true;
-                        events.add(fireEvent(rule, node, sample.instance(), sample.value(), now,
+                        emit(fireEvent(rule, node, sample.instance(), sample.value(), now,
                                 triggerMessage(rule, node.hostname, sample.value())));
                         emitted++;
                     }
                 } else {
                     if (state.firing) {
                         state.firing = false;
-                        events.add(resolveEvent(rule, node, sample.instance(), sample.value(), now,
+                        emit(resolveEvent(rule, node, sample.instance(), sample.value(), now,
                                 "节点 " + node.hostname + " 指标 " + conditionMetric(rule)
                                         + " 已恢复（规则：" + rule.name() + "）"));
                         emitted++;
@@ -185,7 +205,7 @@ public class AlertEvaluator {
                 }
                 if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                     state.firing = true;
-                    events.add(fireEvent(rule, node, "", 0, now,
+                    emit(fireEvent(rule, node, "", 0, now,
                             "主机 " + node.hostname + " 已离线（Status=offline，最近心跳 "
                                     + formatTs(node.lastSeen) + "）"));
                     emitted++;
@@ -193,7 +213,7 @@ public class AlertEvaluator {
             } else {
                 if (state.firing) {
                     state.firing = false;
-                    events.add(resolveEvent(rule, node, "", 0, now,
+                    emit(resolveEvent(rule, node, "", 0, now,
                             "主机 " + node.hostname + " 已恢复正常在线"));
                     emitted++;
                 }
@@ -237,7 +257,7 @@ public class AlertEvaluator {
                     }
                     if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                         state.firing = true;
-                        events.add(fireEvent(rule, node, sample.instance(), sample.value(), now,
+                        emit(fireEvent(rule, node, sample.instance(), sample.value(), now,
                                 "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
                                         + instanceLabel(sample.instance()) + " 服务离线（"
                                         + metric + "=" + formatFloat(sample.value()) + "）"));
@@ -246,7 +266,7 @@ public class AlertEvaluator {
                 } else {
                     if (state.firing) {
                         state.firing = false;
-                        events.add(resolveEvent(rule, node, sample.instance(), sample.value(), now,
+                        emit(resolveEvent(rule, node, sample.instance(), sample.value(), now,
                                 "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
                                         + instanceLabel(sample.instance()) + " 已恢复正常"));
                         emitted++;
@@ -299,7 +319,7 @@ public class AlertEvaluator {
                     }
                     state.aboveSince = now;
                     state.firing = true;
-                    events.add(fireEvent(rule, node, sample.instance(), 0, now,
+                    emit(fireEvent(rule, node, sample.instance(), 0, now,
                             "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
                                     + instanceLabel(sample.instance()) + " 发生角色切换："
                                     + roleText(prev) + " -> " + roleText(sample.role())
@@ -307,7 +327,7 @@ public class AlertEvaluator {
                     emitted++;
                 } else if (state.firing) {
                     state.firing = false;
-                    events.add(resolveEvent(rule, node, sample.instance(), 0, now,
+                    emit(resolveEvent(rule, node, sample.instance(), 0, now,
                             "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
                                     + instanceLabel(sample.instance()) + " 角色已稳定为 "
                                     + roleText(sample.role())));
@@ -355,7 +375,7 @@ public class AlertEvaluator {
                     }
                     if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                         state.firing = true;
-                        events.add(fireEvent(rule, nodeByName(m.node()), m.instance(), m.value(), now,
+                        emit(fireEvent(rule, nodeByName(m.node()), m.instance(), m.value(), now,
                                 "集群 " + group + "（" + rule.service() + "）状态损坏：" + fault
                                         + "（实例 " + instanceLabel(m.instance()) + " 节点 " + m.node() + "）"));
                         emitted++;
@@ -363,7 +383,7 @@ public class AlertEvaluator {
                 } else {
                     if (state.firing) {
                         state.firing = false;
-                        events.add(resolveEvent(rule, nodeByName(m.node()), m.instance(), m.value(), now,
+                        emit(resolveEvent(rule, nodeByName(m.node()), m.instance(), m.value(), now,
                                 "集群 " + group + "（" + rule.service() + "）已恢复正常"));
                         emitted++;
                     }
@@ -534,7 +554,7 @@ public class AlertEvaluator {
                 String message = source.message == null || source.message.isBlank()
                         ? "节点 " + source.node + " 发生安全事件：" + securityCategoryName(source.category)
                         : source.message;
-                events.add(AlertEvent.builder()
+                emit(AlertEvent.builder()
                         .id("security-rule-" + source.id)
                         .ruleId(rule.id())
                         .ruleName(rule.name())
@@ -646,7 +666,7 @@ public class AlertEvaluator {
             double value = lastValue(s);
             if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                 state.firing = true;
-                events.add(fireEvent(rule, node, id, value, now, promQLMessage(rule, id, value)));
+                emit(fireEvent(rule, node, id, value, now, promQLMessage(rule, id, value)));
                 emitted++;
             }
         }
@@ -665,7 +685,7 @@ public class AlertEvaluator {
             Node node = nodeName.isEmpty() ? null : nodes.get(nodeName).orElse(null);
             state.firing = false;
             state.aboveSince = 0;
-            events.add(resolveEvent(rule, node, id, 0, now,
+            emit(resolveEvent(rule, node, id, 0, now,
                     "PromQL 规则「" + rule.name() + "」已恢复：" + displaySeriesId(id)));
             emitted++;
         }
@@ -688,14 +708,24 @@ public class AlertEvaluator {
                     String[] parts = key.split("\\|", 3);
                     String node = parts.length > 1 ? parts[1] : "";
                     String instance = parts.length > 2 ? parts[2] : "";
-                    events.add(AlertEvent.builder()
+                    AlertRule rule = state.rule;
+                    Node nodeObj = node.isEmpty() ? null : nodes.get(node).orElse(null);
+                    emit(AlertEvent.builder()
                             .id(genEventId())
                             .ruleId(ruleId)
-                            .ruleName(state.rule == null ? "" : state.rule.name())
+                            .ruleName(rule == null ? "" : rule.name())
+                            .ruleType(rule == null || rule.type() == null || rule.type().isEmpty()
+                                    ? null : rule.type())
                             .node(node)
+                            .nodeIp(nodeObj == null ? null : nodeObj.ip)
                             .instance(instance)
+                            .metric(rule == null ? "" : conditionMetric(rule))
+                            .operator(rule == null ? "" : rule.operator())
+                            .threshold(rule == null ? 0 : rule.threshold())
+                            .severity(rule == null ? "" : rule.severity())
                             .state(AlertEvent.STATE_RESOLVED)
                             .message("规则已停用或删除，告警状态已关闭")
+                            .notify(rule == null ? null : rule.notifyChannels())
                             .endsAt(now)
                             .build());
                     emitted++;

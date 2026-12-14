@@ -3,6 +3,8 @@ package com.inspur.beichen.config;
 import com.inspur.beichen.alert.AckStore;
 import com.inspur.beichen.alert.AlertEventStore;
 import com.inspur.beichen.alert.AlertEvaluator;
+import com.inspur.beichen.alert.Notifier;
+import com.inspur.beichen.alert.NotifyStore;
 import com.inspur.beichen.alert.RuleStore;
 import com.inspur.beichen.alert.SecurityEventQueue;
 import com.inspur.beichen.audit.AuditFilter;
@@ -10,6 +12,7 @@ import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
+import com.inspur.beichen.configdoc.KeyMaterial;
 import com.inspur.beichen.auth.AuthService;
 import com.inspur.beichen.auth.TokenService;
 import com.inspur.beichen.log.VictoriaLogsClient;
@@ -139,12 +142,23 @@ public class BeichenBeans {
     }
 
     @Bean
+    public NotifyStore notifyStore(ConfigDocumentStore documents, KeyMaterial keys) {
+        return new NotifyStore(documents, keys);
+    }
+
+    @Bean
+    public Notifier notifier(NotifyStore notifyStore) {
+        return new Notifier(notifyStore);
+    }
+
+    @Bean
     public AlertEvaluator alertEvaluator(RuleStore rules, NodeRegistry nodes,
                                          VmQueryClient vm, AlertEventStore events,
-                                         SecurityEventQueue securityEvents) {
+                                         SecurityEventQueue securityEvents, Notifier notifier) {
         AlertEvaluator evaluator = new AlertEvaluator(rules, nodes, vm, events,
                 System::currentTimeMillis);
         evaluator.setSecurityEvents(securityEvents);
+        evaluator.setEventListener(notifier);
         return evaluator;
     }
 
