@@ -82,6 +82,12 @@ public class AlertEvaluator {
     private SecurityEventQueue securityEvents;
     private MaintenanceStore maintenance;
     private InhibitStore inhibit;
+    private GroupingStore grouping;
+    private Grouper grouper;
+    private GroupingConfig lastGroupingConfig;
+    /** 分组批次通知监听器；装配时指向通知派发器。 */
+    private Consumer<List<AlertEvent>> groupListener = events -> {
+    };
     /** 本轮产生的事件，评估结束后统一计算抑制并落库/通知。 */
     private final List<AlertEvent> pending = new ArrayList<>();
     /** 活跃 firing 事件，供抑制判定使用。 */
@@ -130,6 +136,57 @@ public class AlertEvaluator {
         } : eventListener;
     }
 
+    /** 注入分组配置；保存配置后下一轮评估即按新维度聚合。 */
+    public void setGroupingStore(GroupingStore grouping) {
+        this.grouping = grouping;
+        this.lastGroupingConfig = null;
+    }
+
+    /** 注入分组批次通知监听器；未注入时分组通知静默丢弃。 */
+    public void setGroupListener(Consumer<List<AlertEvent>> groupListener) {
+        this.groupListener = groupListener == null ? events -> {
+        } : groupListener;
+    }
+
+    /** 按当前配置创建/重建分组器；未启用分组时逐条通知。 */
+    private void configureGrouping() {
+        if (grouping == null) {
+            grouper = null;
+            lastGroupingConfig = null;
+            return;
+        }
+        GroupingConfig cfg = grouping.get();
+        if (cfg == lastGroupingConfig) {
+            return;
+        }
+        lastGroupingConfig = cfg;
+        if (!cfg.enabled()) {
+            grouper = null;
+            return;
+        }
+        long wait = GroupingStore.parseDuration(cfg.groupWait());
+        long interval = GroupingStore.parseDuration(cfg.groupInterval());
+        long window = GroupingStore.parseDuration(cfg.convergeWindow());
+        grouper = new Grouper(cfg.groupBy(), wait, interval, this::dispatchGroup);
+        grouper.setConverge(cfg.convergeEnabled(), cfg.convergeBy(), window);
+    }
+
+    /** 抑制与维护窗口内的事件不进入分组通知。 */
+    private void dispatchGroup(List<AlertEvent> events) {
+        if (maintenance != null && maintenance.isActive(clock.getAsLong())) {
+            return;
+        }
+        List<AlertEvent> sendable = events.stream().filter(e -> !e.isSuppressed()).toList();
+        if (sendable.isEmpty()) {
+            return;
+        }
+        try {
+            groupListener.accept(sendable);
+        } catch (RuntimeException e) {
+            LOG.warn("分组通知派发失败: count={}", sendable.size(), e);
+        }
+    }
+
     /** 事件唯一出口：本轮先收集，评估结束后统一计算抑制、落库并通知。 */
     private void emit(AlertEvent event) {
         pending.add(event);
@@ -139,7 +196,7 @@ public class AlertEvaluator {
      * 统一处理本轮事件：先更新活跃 firing 表，再计算抑制，最后落库并通知。
      * 源告警恢复后，曾被抑制的目标告警会重新计算并补发通知。
      */
-    private void flushEvents() {
+    private void flushEvents(long now) {
         if (pending.isEmpty() && (inhibit == null || inhibit.list().isEmpty())) {
             return;
         }
@@ -178,7 +235,11 @@ public class AlertEvaluator {
                     ? entry.event : event;
             events.add(stored);
             if (!stored.isSuppressed()) {
-                notifyOnly(stored);
+                if (grouper != null && AlertEvent.STATE_FIRING.equals(stored.state())) {
+                    grouper.add(stored, now);
+                } else {
+                    notifyOnly(stored);
+                }
             }
         }
         // 源告警消失后补发此前被抑制的目标告警通知。
@@ -327,6 +388,7 @@ public class AlertEvaluator {
     /** 执行一轮评估，返回本轮产生的事件数（触发 + 恢复）。 */
     public synchronized int evaluateOnce() {
         long now = clock.getAsLong();
+        configureGrouping();
         List<AlertRule> all = rules.list();
         Set<String> active = new HashSet<>();
         int emitted = 0;
@@ -366,7 +428,10 @@ public class AlertEvaluator {
         }
 
         emitted += closeInactiveRules(active, now);
-        flushEvents();
+        flushEvents(now);
+        if (grouper != null) {
+            grouper.flushDue(now);
+        }
         return emitted;
     }
 

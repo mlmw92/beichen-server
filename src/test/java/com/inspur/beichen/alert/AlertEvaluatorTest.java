@@ -1,6 +1,8 @@
 package com.inspur.beichen.alert;
 
+import com.inspur.beichen.TestDb;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
+import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.ingest.ReportPayload;
 import com.inspur.beichen.metrics.Point;
 import com.inspur.beichen.metrics.RemoteWriteClient;
@@ -723,6 +725,34 @@ class AlertEvaluatorTest {
         evaluator.evaluateOnce();
         assertEquals(2, notified.size());
         assertEquals("resolved", notified.get(1).state());
+    }
+
+    @Test
+    void groupingBatchesFiringNotificationsAfterGroupWait() {
+        GroupingStore grouping = new GroupingStore(new ConfigDocumentStore(TestDb.newJdbc()));
+        grouping.save(new GroupingConfig(true, List.of("name"), "10s", "1m",
+                true, List.of("rule", "severity"), "10m", 5));
+        evaluator.setGroupingStore(grouping);
+        List<AlertEvent> notified = new ArrayList<>();
+        List<List<AlertEvent>> batches = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        evaluator.setGroupListener(batches::add);
+        registerNode("n2", "prod", "10.0.0.2");
+
+        createRule(AlertRule.builder());
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        assertEquals(2, evaluator.evaluateOnce(), "两节点同时触发，各自入库");
+        assertEquals(2, events.added.size());
+        assertTrue(batches.isEmpty());
+        assertTrue(notified.isEmpty(), "分组开启时 firing 不逐条通知");
+
+        clock.addAndGet(10_000);
+        evaluator.evaluateOnce();
+        assertEquals(1, batches.size());
+        assertEquals(2, batches.get(0).size());
+        assertTrue(batches.get(0).stream().allMatch(e -> "firing".equals(e.state())));
     }
 
     /** 只记录事件，不写时序库。 */

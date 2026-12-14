@@ -58,7 +58,11 @@ class NotifierTest {
     }
 
     private static AlertEvent event(List<String> channels) {
-        return AlertEvent.builder().id("e1").ruleId("r1").ruleName("CPU 高").node("n1")
+        return event("n1", channels);
+    }
+
+    private static AlertEvent event(String node, List<String> channels) {
+        return AlertEvent.builder().id("e1-" + node).ruleId("r1").ruleName("CPU 高").node(node)
                 .instance("i1").metric("cpu_usage").value(95).operator(">").threshold(90)
                 .severity("warning").state("firing").message("cpu_usage 95.00 > 阈值 90.00")
                 .startsAt(1_700_000_000_000L).notify(channels).build();
@@ -79,6 +83,46 @@ class NotifierTest {
         assertTrue(body.contains("\"ruleName\":\"CPU 高\""), body);
         assertTrue(body.contains("\"state\":\"firing\""), body);
         assertTrue(body.contains("\"notify\":[\"webhook\"]"), body);
+    }
+
+    @Test
+    void webhookReceivesGroupedBatch() {
+        NotifyConfig cfg = new NotifyConfig();
+        cfg.webhook.enabled = true;
+        cfg.webhook.urls = List.of(url("/hook"));
+        store.save(cfg, "ops1");
+
+        notifier((c, s, b) -> {
+        }).dispatchGroup(List.of(event("n1", List.of("webhook")),
+                event("n2", List.of("webhook"))));
+
+        assertEquals(1, paths.size());
+        String body = bodies.get(0);
+        assertTrue(body.contains("\"count\":2"), body);
+        assertTrue(body.contains("\"alerts\""), body);
+        assertTrue(body.contains("n1"), body);
+        assertTrue(body.contains("n2"), body);
+    }
+
+    @Test
+    void groupTextSummarizesEventsForTextChannels() {
+        NotifyConfig cfg = new NotifyConfig();
+        cfg.wecom.enabled = true;
+        cfg.wecom.urls = List.of(url("/wecom"));
+        cfg.wecom.mentionedList = List.of("@all");
+        store.save(cfg, "ops1");
+
+        notifier((c, s, b) -> {
+        }).dispatchGroup(List.of(event("n1", List.of("wecom")),
+                event("n2", List.of("wecom"))));
+
+        assertEquals(List.of("/wecom"), paths);
+        String body = bodies.get(0);
+        assertTrue(body.contains("分组告警"), body);
+        assertTrue(body.contains("共 2 条"), body);
+        assertTrue(body.contains("n1"), body);
+        assertTrue(body.contains("n2"), body);
+        assertTrue(body.contains("@all"), body);
     }
 
     @Test

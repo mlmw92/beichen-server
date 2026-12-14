@@ -74,6 +74,71 @@ public class Notifier implements Consumer<AlertEvent> {
         executor.execute(() -> dispatch(event));
     }
 
+    /** 分组批次异步派发，评估线程不被外部 HTTP/SMTP 阻塞。 */
+    public void acceptGroup(List<AlertEvent> events, int headCount) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        List<AlertEvent> snapshot = List.copyOf(events);
+        executor.execute(() -> dispatchGroup(snapshot, headCount));
+    }
+
+    /** 同步派发一组告警，供测试与需要确定性的调用方使用。 */
+    public void dispatchGroup(List<AlertEvent> events) {
+        dispatchGroup(events, 5);
+    }
+
+    /** 按一组事件涉及的渠道合并发送；每个渠道只收到一条汇总通知。 */
+    public void dispatchGroup(List<AlertEvent> events, int headCount) {
+        if (events == null || events.isEmpty()) {
+            return;
+        }
+        LinkedHashMap<String, Boolean> channels = new LinkedHashMap<>();
+        for (AlertEvent event : events) {
+            List<String> selected = event.notifyChannels();
+            if (selected != null) {
+                for (String channel : selected) {
+                    channels.put(channel, Boolean.TRUE);
+                }
+            }
+        }
+        NotifyConfig cfg = store.get();
+        for (String channel : channels.keySet()) {
+            try {
+                switch (channel) {
+                    case "email" -> {
+                        if (cfg.email.enabled) {
+                            sendGroupEmail(cfg.email, events, headCount);
+                        }
+                    }
+                    case "webhook" -> {
+                        if (cfg.webhook.enabled) {
+                            sendGroupWebhook(cfg.webhook, events);
+                        }
+                    }
+                    case "dingtalk" -> {
+                        if (cfg.dingtalk.enabled) {
+                            sendGroupDingTalk(cfg.dingtalk, events, headCount);
+                        }
+                    }
+                    case "feishu" -> {
+                        if (cfg.feishu.enabled) {
+                            sendGroupFeishu(cfg.feishu, events, headCount);
+                        }
+                    }
+                    case "wecom" -> {
+                        if (cfg.wecom.enabled) {
+                            sendGroupWeCom(cfg.wecom, events, headCount);
+                        }
+                    }
+                    default -> LOG.warn("未知通知渠道: {}", channel);
+                }
+            } catch (Exception e) {
+                LOG.warn("分组通知发送失败: channel={}, count={}", channel, events.size(), e);
+            }
+        }
+    }
+
     /** 同步派发，供测试与需要确定性的调用方使用。 */
     public void dispatch(AlertEvent event) {
         List<String> channels = event.notifyChannels();
@@ -137,6 +202,98 @@ public class Notifier implements Consumer<AlertEvent> {
                 .startsAt(System.currentTimeMillis())
                 .build();
         sendEmail(cfg.email, test);
+    }
+
+    private void sendGroupEmail(NotifyConfig.Email cfg, List<AlertEvent> events,
+                                int headCount) throws Exception {
+        String subject = "[监控告警][分组] 共 " + events.size() + " 条";
+        mail.send(cfg, subject, groupText(events, headCount));
+    }
+
+    private void sendGroupWebhook(NotifyConfig.Webhook cfg, List<AlertEvent> events) throws Exception {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "alert_group");
+        payload.put("count", events.size());
+        payload.put("alerts", events);
+        String body = JSON.writeValueAsString(payload);
+        for (String url : cfg.urls) {
+            postJson(url, body);
+        }
+    }
+
+    private void sendGroupDingTalk(NotifyConfig.DingTalk cfg, List<AlertEvent> events,
+                                   int headCount) throws Exception {
+        long ts = System.currentTimeMillis();
+        String sign = cfg.secret == null || cfg.secret.isEmpty()
+                ? "" : hmacBase64(cfg.secret, ts + "\n" + cfg.secret);
+        Map<String, Object> markdown = new LinkedHashMap<>();
+        markdown.put("title", "监控告警（分组）");
+        markdown.put("text", groupText(events, headCount));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("msgtype", "markdown");
+        payload.put("markdown", markdown);
+        if (!cfg.atMobiles.isEmpty()) {
+            payload.put("at", Map.of("atMobiles", cfg.atMobiles));
+        }
+        String body = JSON.writeValueAsString(payload);
+        for (String base : cfg.urls) {
+            String url = base;
+            if (!sign.isEmpty()) {
+                url = base + (base.contains("?") ? "&" : "?") + "timestamp=" + ts
+                        + "&sign=" + URLEncoder.encode(sign, StandardCharsets.UTF_8);
+            }
+            postJson(url, body);
+        }
+    }
+
+    private void sendGroupFeishu(NotifyConfig.Feishu cfg, List<AlertEvent> events,
+                                 int headCount) throws Exception {
+        long ts = System.currentTimeMillis() / 1000;
+        String sign = cfg.secret == null || cfg.secret.isEmpty()
+                ? "" : hmacBase64(cfg.secret, ts + "\n" + cfg.secret);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("msg_type", "text");
+        payload.put("content", Map.of("text", groupText(events, headCount)));
+        if (!sign.isEmpty()) {
+            payload.put("timestamp", String.valueOf(ts));
+            payload.put("sign", sign);
+        }
+        String body = JSON.writeValueAsString(payload);
+        for (String url : cfg.urls) {
+            postJson(url, body);
+        }
+    }
+
+    private void sendGroupWeCom(NotifyConfig.WeCom cfg, List<AlertEvent> events,
+                                int headCount) throws Exception {
+        Map<String, Object> content = new LinkedHashMap<>();
+        content.put("content", groupText(events, headCount));
+        if (!cfg.mentionedList.isEmpty()) {
+            content.put("mentioned_list", cfg.mentionedList);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("msgtype", "text");
+        payload.put("content", content);
+        String body = JSON.writeValueAsString(payload);
+        for (String url : cfg.urls) {
+            postJson(url, body);
+        }
+    }
+
+    private static String groupText(List<AlertEvent> events, int headCount) {
+        int limit = headCount <= 0 ? 5 : Math.min(headCount, events.size());
+        StringBuilder text = new StringBuilder("[监控告警] 分组告警，共 ")
+                .append(events.size()).append(" 条\n");
+        for (int i = 0; i < limit; i++) {
+            AlertEvent e = events.get(i);
+            text.append(i + 1).append(". [").append(severityLabel(String.valueOf(e.severity())))
+                    .append("] ").append(e.ruleName()).append(" @").append(e.node())
+                    .append(" ").append(time(e.startsAt())).append("\n");
+        }
+        if (events.size() > limit) {
+            text.append("……其余 ").append(events.size() - limit).append(" 条略\n");
+        }
+        return text.toString();
     }
 
     private void sendEmail(NotifyConfig.Email cfg, AlertEvent event) throws Exception {

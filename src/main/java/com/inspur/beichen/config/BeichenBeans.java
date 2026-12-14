@@ -5,6 +5,7 @@ import com.inspur.beichen.alert.AlertEventStore;
 import com.inspur.beichen.alert.AlertEvaluator;
 import com.inspur.beichen.alert.InhibitStore;
 import com.inspur.beichen.alert.MaintenanceStore;
+import com.inspur.beichen.alert.GroupingStore;
 import com.inspur.beichen.alert.Notifier;
 import com.inspur.beichen.alert.NotifyStore;
 import com.inspur.beichen.alert.RuleStore;
@@ -164,16 +165,24 @@ public class BeichenBeans {
     }
 
     @Bean
+    public GroupingStore groupingStore(ConfigDocumentStore documents) {
+        return new GroupingStore(documents);
+    }
+
+    @Bean
     public AlertEvaluator alertEvaluator(RuleStore rules, NodeRegistry nodes,
                                          VmQueryClient vm, AlertEventStore events,
                                          SecurityEventQueue securityEvents, Notifier notifier,
-                                         MaintenanceStore maintenance, InhibitStore inhibit) {
+                                         MaintenanceStore maintenance, InhibitStore inhibit,
+                                         GroupingStore grouping) {
         AlertEvaluator evaluator = new AlertEvaluator(rules, nodes, vm, events,
                 System::currentTimeMillis);
         evaluator.setSecurityEvents(securityEvents);
         evaluator.setEventListener(notifier);
         evaluator.setMaintenanceStore(maintenance);
         evaluator.setInhibitStore(inhibit);
+        evaluator.setGroupingStore(grouping);
+        evaluator.setGroupListener(batch -> notifier.acceptGroup(batch, grouping.get().headCount()));
         return evaluator;
     }
 
