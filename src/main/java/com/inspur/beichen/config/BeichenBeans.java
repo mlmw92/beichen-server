@@ -23,6 +23,11 @@ import com.inspur.beichen.inspect.InspectService;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.configdoc.KeyMaterial;
+import com.inspur.beichen.alert.DialAlertBridge;
+import com.inspur.beichen.dial.DialExecutor;
+import com.inspur.beichen.dial.DialScheduler;
+import com.inspur.beichen.dial.DialStatusService;
+import com.inspur.beichen.dial.DialTaskStore;
 import com.inspur.beichen.auth.TokenService;
 import com.inspur.beichen.log.VictoriaLogsClient;
 import com.inspur.beichen.metrics.RemoteWriteClient;
@@ -201,6 +206,28 @@ public class BeichenBeans {
         evaluator.setGroupingStore(grouping);
         evaluator.setGroupListener(batch -> notifier.acceptGroup(batch, grouping.get().headCount()));
         return evaluator;
+    }
+
+    @Bean
+    public DialTaskStore dialTaskStore(ConfigDocumentStore documents) {
+        return new DialTaskStore(documents);
+    }
+
+    @Bean
+    public DialStatusService dialStatusService(DialTaskStore store, VmQueryClient vm) {
+        return new DialStatusService(store, vm, System::currentTimeMillis);
+    }
+
+    /**
+     * 服务拨测调度：任务配置与 Go 版共用 {@code dialtest} 配置文档；
+     * 结果指标写入时序库，状态跃迁通过 DialAlertBridge 进入统一告警中心。
+     */
+    @Bean
+    public DialScheduler dialScheduler(DialTaskStore store, RemoteWriteClient writer,
+                                       AlertEvaluator evaluator) {
+        DialScheduler scheduler = new DialScheduler(store, new DialExecutor()::run, writer::write);
+        scheduler.setSink(new DialAlertBridge(evaluator, System::currentTimeMillis));
+        return scheduler;
     }
 
     @Bean

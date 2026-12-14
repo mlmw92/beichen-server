@@ -5,6 +5,7 @@ import com.inspur.beichen.config.LegacyConfig;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.configdoc.KeyMaterial;
+import com.inspur.beichen.dial.DialStatusService;
 import com.inspur.beichen.ingest.AgentAuth;
 import org.springframework.web.bind.annotation.*;
 
@@ -21,13 +22,16 @@ public class SystemController {
     private final KeyMaterial keys;
     private final LegacyConfig.AgentAuth agentAuth;
     private final AgentAuth agentAuthCheck;
+    private final DialStatusService dialStatus;
 
     public SystemController(ConfigDocumentStore documents, KeyMaterial keys,
-                            LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck) {
+                            LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
+                            DialStatusService dialStatus) {
         this.documents = documents;
         this.keys = keys;
         this.agentAuth = agentAuth;
         this.agentAuthCheck = agentAuthCheck;
+        this.dialStatus = dialStatus;
     }
 
     @GetMapping("/api/v1/version")
@@ -40,9 +44,10 @@ public class SystemController {
         return Map.of("status", "ok");
     }
 
+    /** 对外状态页（免登录）：数据来自公开且启用的拨测任务，不暴露内部目标与错误。 */
     @GetMapping("/api/v1/status")
     public Map<String, Object> publicStatus() {
-        return Map.of("status", "ok", "version", VERSION);
+        return dialStatus.status();
     }
 
     @GetMapping("/api/v1/ui/settings")

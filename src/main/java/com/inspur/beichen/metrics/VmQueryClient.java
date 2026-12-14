@@ -34,8 +34,8 @@ public class VmQueryClient {
                                    long startMs, long endMs, long stepMs) {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("query", promql(node, metric, labels));
-        params.put("start", String.valueOf(startMs / 1000.0));
-        params.put("end", String.valueOf(endMs / 1000.0));
+        params.put("start", seconds(startMs));
+        params.put("end", seconds(endMs));
         params.put("step", String.valueOf(Math.max(1, stepMs / 1000)));
         return getSeries(queryRangeUrl, params, "values");
     }
@@ -62,6 +62,11 @@ public class VmQueryClient {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("query", promql(node, metric, labels) + "[" + promDuration(lookback) + "]");
         return getSeries(queryUrl, params, "values");
+    }
+
+    /** 毫秒时间戳转秒的十进制字符串；不能用 Double.toString，否则会变成科学计数法导致时序库 422。 */
+    private static String seconds(long millis) {
+        return java.math.BigDecimal.valueOf(millis, 3).stripTrailingZeros().toPlainString();
     }
 
     private static String promDuration(Duration d) {

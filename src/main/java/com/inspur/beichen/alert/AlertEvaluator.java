@@ -393,6 +393,23 @@ public class AlertEvaluator {
         };
     }
 
+    /**
+     * 注入外部告警事件（如拨测/证书告警），与规则评估共用抑制、firing 表、落库与通知出口。
+     * 调用方负责维护外部状态（如拨测告警的活跃标记），这里只负责统一投递。
+     */
+    public synchronized void submitExternalEvents(List<AlertEvent> external) {
+        if (external == null || external.isEmpty()) {
+            return;
+        }
+        configureGrouping();
+        long now = clock.getAsLong();
+        pending.addAll(external);
+        flushEvents(now);
+        if (grouper != null) {
+            grouper.flushDue(now);
+        }
+    }
+
     /** 执行一轮评估，返回本轮产生的事件数（触发 + 恢复）。 */
     public synchronized int evaluateOnce() {
         long now = clock.getAsLong();
