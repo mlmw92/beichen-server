@@ -19,6 +19,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -80,9 +81,24 @@ public class AlertEvaluator {
     private final Map<String, Long> securityRuleEvents = new HashMap<>();
     private SecurityEventQueue securityEvents;
     private MaintenanceStore maintenance;
+    private InhibitStore inhibit;
+    /** 本轮产生的事件，评估结束后统一计算抑制并落库/通知。 */
+    private final List<AlertEvent> pending = new ArrayList<>();
+    /** 活跃 firing 事件，供抑制判定使用。 */
+    private final Map<String, FiringEntry> firing = new LinkedHashMap<>();
     /** 事件通知监听器；默认空实现，装配时指向通知派发器。 */
     private Consumer<AlertEvent> eventListener = event -> {
     };
+
+    private static final class FiringEntry {
+        AlertEvent event;
+        boolean suppressed;
+        String suppressedBy;
+
+        FiringEntry(AlertEvent event) {
+            this.event = event;
+        }
+    }
 
     public AlertEvaluator(RuleStore rules, NodeRegistry nodes, VmQueryClient vm,
                               AlertEventStore events, LongSupplier clock) {
@@ -103,20 +119,136 @@ public class AlertEvaluator {
         this.maintenance = maintenance;
     }
 
+    /** 注入抑制规则存储；源告警 firing 时抑制匹配的告警通知。 */
+    public void setInhibitStore(InhibitStore inhibit) {
+        this.inhibit = inhibit;
+    }
+
     /** 注入事件通知监听器；在事件写入存储之后调用，异常由监听器自行处理。 */
     public void setEventListener(Consumer<AlertEvent> eventListener) {
         this.eventListener = eventListener == null ? event -> {
         } : eventListener;
     }
 
-    /** 事件唯一出口：先落存储，再交给通知派发器；通知异常不影响评估主流程。 */
+    /** 事件唯一出口：本轮先收集，评估结束后统一计算抑制、落库并通知。 */
     private void emit(AlertEvent event) {
-        events.add(event);
-        notifyOnly(event);
+        pending.add(event);
+    }
+
+    /**
+     * 统一处理本轮事件：先更新活跃 firing 表，再计算抑制，最后落库并通知。
+     * 源告警恢复后，曾被抑制的目标告警会重新计算并补发通知。
+     */
+    private void flushEvents() {
+        if (pending.isEmpty() && (inhibit == null || inhibit.list().isEmpty())) {
+            return;
+        }
+        Set<String> previouslySuppressed = new HashSet<>();
+        for (Map.Entry<String, FiringEntry> e : firing.entrySet()) {
+            if (e.getValue().suppressed) {
+                previouslySuppressed.add(e.getKey());
+            }
+        }
+        for (AlertEvent event : pending) {
+            String key = firingKey(event);
+            if (AlertEvent.STATE_FIRING.equals(event.state())) {
+                firing.put(key, new FiringEntry(event));
+            } else {
+                firing.remove(key);
+            }
+        }
+        if (inhibit != null && !inhibit.list().isEmpty()) {
+            for (Map.Entry<String, FiringEntry> e : firing.entrySet()) {
+                FiringEntry entry = e.getValue();
+                String[] by = computeSuppressed(entry.event, e.getKey());
+                entry.suppressed = by != null;
+                entry.suppressedBy = by == null ? null : by[0];
+                if (entry.suppressed) {
+                    entry.event = entry.event.toBuilder()
+                            .suppressed(true).suppressedBy(entry.suppressedBy).build();
+                } else {
+                    entry.event = entry.event.toBuilder().suppressed(false).suppressedBy(null).build();
+                }
+            }
+        }
+        for (AlertEvent event : pending) {
+            String key = firingKey(event);
+            FiringEntry entry = firing.get(key);
+            AlertEvent stored = entry != null && AlertEvent.STATE_FIRING.equals(event.state())
+                    ? entry.event : event;
+            events.add(stored);
+            if (!stored.isSuppressed()) {
+                notifyOnly(stored);
+            }
+        }
+        // 源告警消失后补发此前被抑制的目标告警通知。
+        for (Map.Entry<String, FiringEntry> e : firing.entrySet()) {
+            FiringEntry entry = e.getValue();
+            if (!previouslySuppressed.contains(e.getKey()) || entry.suppressed) {
+                continue;
+            }
+            if (pending.stream().anyMatch(p -> firingKey(p).equals(e.getKey()))) {
+                continue;
+            }
+            notifyOnly(entry.event);
+        }
+        pending.clear();
+    }
+
+    private static String firingKey(AlertEvent e) {
+        return e.ruleId() + "|" + e.node() + "|" + e.instance();
+    }
+
+    /** 返回 {sourceRuleName, sourceKey} 或 null。 */
+    private String[] computeSuppressed(AlertEvent target, String selfKey) {
+        if (inhibit == null || inhibit.list().isEmpty()) {
+            return null;
+        }
+        Map<String, String> targetLabels = alertLabels(target);
+        for (InhibitRule rule : inhibit.list()) {
+            if (!rule.target().matches(targetLabels)) {
+                continue;
+            }
+            for (Map.Entry<String, FiringEntry> e : firing.entrySet()) {
+                if (e.getKey().equals(selfKey) || !e.getValue().event.state().equals(AlertEvent.STATE_FIRING)) {
+                    continue;
+                }
+                Map<String, String> sourceLabels = alertLabels(e.getValue().event);
+                if (!rule.source().matches(sourceLabels) || !equalLabels(targetLabels, rule.equal(), sourceLabels)) {
+                    continue;
+                }
+                return new String[]{e.getValue().event.ruleName(), e.getKey()};
+            }
+        }
+        return null;
+    }
+
+    private static Map<String, String> alertLabels(AlertEvent e) {
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("name", e.ruleName());
+        labels.put("rule", e.ruleId());
+        labels.put("host", e.node());
+        labels.put("node", e.node());
+        labels.put("instance", e.instance());
+        labels.put("severity", e.severity());
+        labels.put("metric", e.metric());
+        return labels;
+    }
+
+    private static boolean equalLabels(Map<String, String> a, List<String> keys, Map<String, String> b) {
+        for (String key : keys) {
+            if (!java.util.Objects.equals(a.get(key), b.get(key))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 只通知、不落事件：升级与重复提醒使用，避免污染事件列表。 */
     private void notifyOnly(AlertEvent event) {
+        if (event.isSuppressed()) {
+            return;
+        }
         if (maintenance != null && maintenance.isActive(clock.getAsLong())) {
             return;
         }
@@ -234,6 +366,7 @@ public class AlertEvaluator {
         }
 
         emitted += closeInactiveRules(active, now);
+        flushEvents();
         return emitted;
     }
 

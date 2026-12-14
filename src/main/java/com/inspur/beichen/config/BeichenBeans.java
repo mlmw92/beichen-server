@@ -3,6 +3,7 @@ package com.inspur.beichen.config;
 import com.inspur.beichen.alert.AckStore;
 import com.inspur.beichen.alert.AlertEventStore;
 import com.inspur.beichen.alert.AlertEvaluator;
+import com.inspur.beichen.alert.InhibitStore;
 import com.inspur.beichen.alert.MaintenanceStore;
 import com.inspur.beichen.alert.Notifier;
 import com.inspur.beichen.alert.NotifyStore;
@@ -158,15 +159,21 @@ public class BeichenBeans {
     }
 
     @Bean
+    public InhibitStore inhibitStore(ConfigDocumentStore documents) {
+        return new InhibitStore(documents);
+    }
+
+    @Bean
     public AlertEvaluator alertEvaluator(RuleStore rules, NodeRegistry nodes,
                                          VmQueryClient vm, AlertEventStore events,
                                          SecurityEventQueue securityEvents, Notifier notifier,
-                                         MaintenanceStore maintenance) {
+                                         MaintenanceStore maintenance, InhibitStore inhibit) {
         AlertEvaluator evaluator = new AlertEvaluator(rules, nodes, vm, events,
                 System::currentTimeMillis);
         evaluator.setSecurityEvents(securityEvents);
         evaluator.setEventListener(notifier);
         evaluator.setMaintenanceStore(maintenance);
+        evaluator.setInhibitStore(inhibit);
         return evaluator;
     }
 

@@ -550,6 +550,74 @@ class AlertEvaluatorTest {
     }
 
     @Test
+    void inhibitSuppressesTargetNotificationAndResumesWhenSourceResolves() {
+        InhibitStore inhibit = new InhibitStore(new com.inspur.beichen.configdoc.ConfigDocumentStore(
+                com.inspur.beichen.TestDb.newJdbc()));
+        inhibit.save(List.of(new InhibitRule(
+                new MatchSet(Map.of("name", "CPU 高"), Map.of()),
+                new MatchSet(Map.of("name", "磁盘高"), Map.of()),
+                List.of("host"))));
+        evaluator.setInhibitStore(inhibit);
+
+        AlertRule sourceRule = rules.create(AlertRule.builder().id("r-src").name("CPU 高")
+                .metric("cpu_usage").operator(">").threshold(90).forDuration("0s")
+                .severity("critical").scope("all").enabled(true).notify(List.of("webhook")).build());
+        AlertRule targetRule = rules.create(AlertRule.builder().id("r-tgt").name("磁盘高")
+                .metric("disk_usage").operator(">").threshold(90).forDuration("0s")
+                .severity("warning").scope("all").enabled(true).notify(List.of("webhook")).build());
+        vm.samples.put("cpu_usage", List.of(new Series(new LinkedHashMap<>(), List.of(new Point(clock.get(), 95)))));
+        vm.samples.put("disk_usage", List.of(new Series(new LinkedHashMap<>(), List.of(new Point(clock.get(), 95)))));
+
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        evaluator.evaluateOnce();
+
+        assertEquals(2, events.added.size());
+        AlertEvent target = events.added.stream().filter(e -> e.ruleName().equals("磁盘高")).findFirst()
+                .orElseThrow();
+        assertTrue(target.isSuppressed());
+        assertEquals("CPU 高", target.suppressedBy());
+        assertEquals(1, notified.size(), "被抑制告警不通知");
+        assertEquals("CPU 高", notified.get(0).ruleName());
+
+        vm.samples.put("cpu_usage", List.of(new Series(new LinkedHashMap<>(), List.of(new Point(clock.get(), 80)))));
+        clock.addAndGet(60_000);
+        evaluator.evaluateOnce();
+
+        assertEquals(3, notified.size(), "源告警恢复后补发被抑制告警通知");
+        assertEquals("磁盘高", notified.get(2).ruleName());
+    }
+
+    @Test
+    void inhibitRequiresEqualLabels() {
+        InhibitStore inhibit = new InhibitStore(new com.inspur.beichen.configdoc.ConfigDocumentStore(
+                com.inspur.beichen.TestDb.newJdbc()));
+        inhibit.save(List.of(new InhibitRule(
+                new MatchSet(Map.of("name", "CPU 高"), Map.of()),
+                new MatchSet(Map.of("name", "磁盘高"), Map.of()),
+                List.of("instance"))));
+        evaluator.setInhibitStore(inhibit);
+
+        rules.create(AlertRule.builder().id("r-src").name("CPU 高").metric("cpu_usage").operator(">")
+                .threshold(90).forDuration("0s").severity("critical").scope("all").enabled(true)
+                .notify(List.of("webhook")).build());
+        rules.create(AlertRule.builder().id("r-tgt").name("磁盘高").metric("disk_usage").operator(">")
+                .threshold(90).forDuration("0s").severity("warning").scope("all").enabled(true)
+                .notify(List.of("webhook")).build());
+        vm.samples.put("cpu_usage", List.of(new Series(
+                new LinkedHashMap<>(Map.of("instance", "a")), List.of(new Point(clock.get(), 95)))));
+        vm.samples.put("disk_usage", List.of(new Series(
+                new LinkedHashMap<>(Map.of("instance", "b")), List.of(new Point(clock.get(), 95)))));
+
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        evaluator.evaluateOnce();
+
+        assertEquals(2, notified.size(), "instance 不同不抑制");
+        assertTrue(events.added.stream().noneMatch(AlertEvent::isSuppressed));
+    }
+
+    @Test
     void maintenanceWindowSuppressesNotificationsButStillRecordsEvents() {
         createRule(AlertRule.builder());
         MaintenanceStore maintenance = new MaintenanceStore(
