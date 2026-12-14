@@ -21,6 +21,43 @@ public class AssetStore {
     public AssetStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
         ensureTypes();
+        ensureImpactTables();
+    }
+
+    /** 存量库可能还没有告警影响面所需的表；启动时不阻断主流程，逐表补齐。 */
+    private void ensureImpactTables() {
+        for (String ddl : new String[]{
+                """
+                CREATE TABLE IF NOT EXISTS asset_changes(
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    asset_id BIGINT NOT NULL,
+                    field VARCHAR(128) NOT NULL,
+                    old_value TEXT NOT NULL,
+                    new_value TEXT NOT NULL,
+                    source VARCHAR(32) NOT NULL DEFAULT '',
+                    actor VARCHAR(128) NOT NULL DEFAULT '',
+                    kind VARCHAR(64) NOT NULL DEFAULT '',
+                    at BIGINT NOT NULL,
+                    request_id VARCHAR(64) NOT NULL DEFAULT ''
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS asset_links(
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    from_id BIGINT NOT NULL,
+                    to_id BIGINT NOT NULL,
+                    kind VARCHAR(64) NOT NULL,
+                    source VARCHAR(32) NOT NULL DEFAULT 'discovery',
+                    created_at BIGINT NOT NULL,
+                    UNIQUE(from_id, to_id, kind)
+                )
+                """}) {
+            try {
+                jdbc.execute(ddl);
+            } catch (RuntimeException ignored) {
+                // 只读/受限库不应阻断启动；影响面能力会降级为空结果。
+            }
+        }
     }
 
     private void ensureTypes() {
@@ -206,5 +243,138 @@ public class AssetStore {
                     m.put("builtin", rs.getInt("builtin") != 0);
                     return m;
                 });
+    }
+
+    /** 按主机名查找主机资产（忽略大小写），忽略已隐藏资产。 */
+    public Asset findHostByName(String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        List<Long> ids = jdbc.queryForList("""
+                SELECT a.id FROM assets a
+                LEFT JOIN asset_ignored i ON i.asset_id=a.id
+                WHERE a.type_key=? AND LOWER(a.name)=LOWER(?) AND i.asset_id IS NULL
+                ORDER BY a.id LIMIT 1
+                """, Long.class, TYPE_HOST, name.trim());
+        return ids.isEmpty() ? null : get(ids.get(0));
+    }
+
+    /** 按实例地址查找中间件实例：自然键为 <类型>:<地址>，地址可精确也可作为后缀。 */
+    public List<Asset> instancesByAddr(String addr) {
+        if (addr == null || addr.isBlank()) {
+            return List.of();
+        }
+        String value = addr.trim();
+        String escaped = value.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+        List<Long> ids = jdbc.queryForList("""
+                SELECT a.id FROM assets a
+                LEFT JOIN asset_ignored i ON i.asset_id=a.id
+                WHERE a.type_key=? AND (a.natural_key=? OR a.natural_key LIKE ? ESCAPE '!')
+                  AND i.asset_id IS NULL
+                ORDER BY a.natural_key
+                """, Long.class, TYPE_MIDDLEWARE, value, "%:" + escaped);
+        List<Asset> out = new ArrayList<>();
+        for (Long id : ids) {
+            Asset a = get(id);
+            if (a != null) {
+                out.add(a);
+            }
+        }
+        return out;
+    }
+
+    /** 资产近期变更，按时间倒序。 */
+    public List<Map<String, Object>> history(long assetId, int limit) {
+        int n = Math.max(1, Math.min(limit <= 0 ? 20 : limit, 100));
+        return jdbc.query("""
+                SELECT field, old_value, new_value, source, actor, kind, at
+                FROM asset_changes WHERE asset_id=? ORDER BY at DESC, id DESC LIMIT ?
+                """, (rs, i) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", rs.getString("field"));
+            m.put("old", rs.getString("old_value"));
+            m.put("new", rs.getString("new_value"));
+            m.put("source", rs.getString("source"));
+            m.put("actor", rs.getString("actor"));
+            m.put("kind", rs.getString("kind"));
+            m.put("at", rs.getLong("at"));
+            return m;
+        }, assetId, n);
+    }
+
+    /**
+     * 以某资产为中心取 N 跳关系邻域；返回节点 id/深度与边端点 id，
+     * 由调用方按资源范围进一步过滤并转为对外视图。
+     */
+    public Map<String, Object> topology(long rootId, int depth, int maxNodes) {
+        Asset root = get(rootId);
+        if (root == null) {
+            return Map.of();
+        }
+        int hops = Math.max(1, Math.min(depth <= 0 ? 2 : depth, 4));
+        int cap = Math.max(1, Math.min(maxNodes <= 0 ? 100 : maxNodes, 200));
+        Map<Long, Integer> distance = new LinkedHashMap<>();
+        List<Map<String, Object>> edges = new ArrayList<>();
+        Set<String> seenEdges = new HashSet<>();
+        Queue<Long> queue = new ArrayDeque<>();
+        distance.put(rootId, 0);
+        queue.add(rootId);
+        boolean[] truncated = {false};
+        while (!queue.isEmpty()) {
+            long current = queue.poll();
+            int nextDepth = distance.get(current) + 1;
+            if (nextDepth > hops) {
+                continue;
+            }
+            jdbc.query("SELECT from_id, to_id, kind, source FROM asset_links WHERE from_id=? OR to_id=?",
+                    rs -> {
+                        long from = rs.getLong(1);
+                        long to = rs.getLong(2);
+                        String kind = rs.getString(3);
+                        String key = from + "|" + to + "|" + kind;
+                        if (seenEdges.add(key)) {
+                            Map<String, Object> edge = new LinkedHashMap<>();
+                            edge.put("fromId", from);
+                            edge.put("toId", to);
+                            edge.put("kind", kind);
+                            edge.put("source", rs.getString(4));
+                            edges.add(edge);
+                        }
+                        long next = from == current ? to : from;
+                        if (distance.containsKey(next)) {
+                            return;
+                        }
+                        if (distance.size() + queue.size() >= cap) {
+                            truncated[0] = true;
+                            return;
+                        }
+                        distance.put(next, nextDepth);
+                        queue.add(next);
+                    }, current, current);
+        }
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        for (Map.Entry<Long, Integer> e : distance.entrySet()) {
+            Asset a = get(e.getKey());
+            if (a == null) {
+                continue;
+            }
+            Map<String, Object> node = new LinkedHashMap<>();
+            node.put("id", a.id);
+            node.put("typeKey", a.typeKey);
+            node.put("naturalKey", a.naturalKey);
+            node.put("name", a.name);
+            node.put("node", a.node);
+            node.put("ignored", a.ignored);
+            node.put("root", a.id == rootId);
+            node.put("depth", e.getValue());
+            nodes.add(node);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("rootId", rootId);
+        out.put("depth", hops);
+        out.put("truncated", truncated[0]);
+        out.put("nodes", nodes);
+        out.put("edges", edges);
+        return out;
     }
 }

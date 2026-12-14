@@ -119,6 +119,29 @@ CREATE TABLE IF NOT EXISTS asset_seen (
     last_seen_at BIGINT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS asset_changes (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    asset_id BIGINT NOT NULL,
+    field VARCHAR(128) NOT NULL,
+    old_value TEXT NOT NULL,
+    new_value TEXT NOT NULL,
+    source VARCHAR(32) NOT NULL DEFAULT '',
+    actor VARCHAR(128) NOT NULL DEFAULT '',
+    kind VARCHAR(64) NOT NULL DEFAULT '',
+    at BIGINT NOT NULL,
+    request_id VARCHAR(64) NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS asset_links (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    from_id BIGINT NOT NULL,
+    to_id BIGINT NOT NULL,
+    kind VARCHAR(64) NOT NULL,
+    source VARCHAR(32) NOT NULL DEFAULT 'discovery',
+    created_at BIGINT NOT NULL,
+    UNIQUE(from_id, to_id, kind)
+);
+
 CREATE TABLE IF NOT EXISTS alert_acks (
     ack_key VARCHAR(512) PRIMARY KEY,
     rule VARCHAR(512) NOT NULL DEFAULT '',
