@@ -1,5 +1,8 @@
 package com.inspur.beichen.security;
 
+import com.inspur.beichen.approval.ApprovalConfig;
+import com.inspur.beichen.approval.ApprovalGate;
+import com.inspur.beichen.approval.ApprovalRequest;
 import com.inspur.beichen.audit.AuditEvent;
 import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
@@ -30,8 +33,8 @@ import java.util.function.LongSupplier;
 /**
  * 受控 fail2ban 入侵防御接口：各节点防护状态、下发 enable/disable/status 任务与任务列表。
  *
- * <p>说明：Go 版在审批模块启用时对非 status 动作走双人审批门禁；北辰当前尚未迁移审批模块，
- * 这里直接创建并下发任务（与 Go 版未启用审批时的行为一致），差异记录在验收文档未覆盖项中。</p>
+ * <p>启用审批后，{@code enable}/{@code disable} 会先登记审批单并返回 202；{@code status}
+ * 是只读查询，刻意不拦，避免排障查询也被审批拖慢、促使人绕开审批。</p>
  */
 @RestController
 public class DefenseController {
@@ -46,20 +49,33 @@ public class DefenseController {
     private final NodeRegistry nodes;
     private final AuditStore audit;
     private final LongSupplier clock;
+    private final ApprovalGate approvalGate;
 
     @Autowired
     public DefenseController(SecurityStore security, DefenseStore defense,
+                             NodeRegistry nodes, AuditStore audit, ApprovalGate approvalGate) {
+        this(security, defense, nodes, audit, System::currentTimeMillis, approvalGate);
+    }
+
+    public DefenseController(SecurityStore security, DefenseStore defense,
                              NodeRegistry nodes, AuditStore audit) {
-        this(security, defense, nodes, audit, System::currentTimeMillis);
+        this(security, defense, nodes, audit, System::currentTimeMillis, null);
     }
 
     public DefenseController(SecurityStore security, DefenseStore defense,
                              NodeRegistry nodes, AuditStore audit, LongSupplier clock) {
+        this(security, defense, nodes, audit, clock, null);
+    }
+
+    public DefenseController(SecurityStore security, DefenseStore defense,
+                             NodeRegistry nodes, AuditStore audit, LongSupplier clock,
+                             ApprovalGate approvalGate) {
         this.security = security;
         this.defense = defense;
         this.nodes = nodes;
         this.audit = audit;
         this.clock = clock;
+        this.approvalGate = approvalGate;
     }
 
     @GetMapping("/api/v1/security/defense/status")
@@ -139,6 +155,19 @@ public class DefenseController {
             body.put("error", "节点 Agent 不支持防护指令，请先升级 Agent");
             body.put("needAgentUpgrade", true);
             return ResponseEntity.status(409).body(body);
+        }
+
+        // 双人复核：封禁/解封会改变目标机器状态；status 是只读查询，不拦。
+        if (!ACTION_STATUS.equals(act) && approvalGate != null) {
+            ApprovalRequest approval = new ApprovalRequest();
+            approval.node = node;
+            approval.extra = Map.of("action", act);
+            approval.title = "入侵防御处置 " + act + " @ " + node;
+            ResponseEntity<?> pending = approvalGate.check(request, principal,
+                    ApprovalConfig.ENTRY_DEFENSE, "", true, approval);
+            if (pending != null) {
+                return pending;
+            }
         }
 
         String operatorIP = clientIP(request);

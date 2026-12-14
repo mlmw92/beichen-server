@@ -1,0 +1,125 @@
+package com.inspur.beichen.approval;
+
+import com.inspur.beichen.node.Node;
+import com.inspur.beichen.node.NodeRegistry;
+import com.inspur.beichen.ops.OpsService;
+import com.inspur.beichen.security.DefenseCommand;
+import com.inspur.beichen.security.DefenseStore;
+import com.inspur.beichen.security.DefenseTask;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * 批准后按审批单里记录的**申请人身份与参数**执行动作，而不是按审批人身份执行。
+ *
+ * <p>ops 任务里的 operator 因此是申请人：界面上“谁要做的”与审计里“谁批的”是两个问题。</p>
+ */
+public class ApprovalExecutor {
+
+    private final DefenseStore defense;
+    private final NodeRegistry nodes;
+    private final OpsService ops;
+
+    public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
+        this.defense = defense;
+        this.nodes = nodes;
+        this.ops = ops;
+    }
+
+    public String execute(ApprovalRequest req) {
+        if (req == null) {
+            throw new IllegalStateException("审批单为空");
+        }
+        return switch (req.kind == null ? "" : req.kind) {
+            case ApprovalConfig.ENTRY_DEFENSE -> executeDefense(req);
+            case ApprovalConfig.ENTRY_OPS_WRITE -> executeOps(req);
+            default -> throw new IllegalStateException("审批入口尚未启用: " + req.kind);
+        };
+    }
+
+    private String executeDefense(ApprovalRequest req) {
+        if (defense == null) {
+            throw new IllegalStateException("防护功能未启用");
+        }
+        String action = req.extra == null ? "" : req.extra.getOrDefault("action", "");
+        if (action.isEmpty()) {
+            throw new IllegalStateException("审批单缺少处置动作");
+        }
+        if (req.node == null || req.node.isEmpty()) {
+            throw new IllegalStateException("审批单缺少目标节点");
+        }
+        Node node = nodes == null ? null : nodes.get(req.node).orElse(null);
+        if (node == null) {
+            throw new IllegalStateException("节点 " + req.node + " 不存在");
+        }
+        if (!"online".equals(node.status)) {
+            throw new IllegalStateException("节点 " + req.node + " 当前不在线，无法下发防护指令");
+        }
+        if (!defense.getCap(req.node)) {
+            throw new IllegalStateException("节点 " + req.node + " 的 Agent 不支持防护指令");
+        }
+        List<String> ignoreIPs = new ArrayList<>();
+        ignoreIPs.add("127.0.0.1");
+        ignoreIPs.add("::1");
+        if (req.requesterIP != null && !req.requesterIP.isEmpty()) {
+            ignoreIPs.add(normalizeWhitelistIP(req.requesterIP));
+        }
+        DefenseCommand cmd = new DefenseCommand();
+        cmd.id = genDefenseTaskId(req.node);
+        cmd.type = action;
+        cmd.node = req.node;
+        cmd.ignoreIPs = ignoreIPs;
+        cmd.createdAt = System.currentTimeMillis();
+        DefenseTask task = defense.create(cmd, req.requester, req.requesterIP);
+        return task.id;
+    }
+
+    private String executeOps(ApprovalRequest req) {
+        if (ops == null) {
+            throw new IllegalStateException("下行操作通道未启用");
+        }
+        List<String> targets = req.targets();
+        if (targets.isEmpty()) {
+            throw new IllegalStateException("审批单缺少目标节点");
+        }
+        if (req.opsKind == null || req.opsKind.isEmpty()) {
+            throw new IllegalStateException("审批单缺少 ops 动作名");
+        }
+        if (targets.size() > 1) {
+            OpsService.BatchResult result = ops.createBatch(targets, req.opsKind, req.params,
+                    req.requester, req.requesterIP, req.reason);
+            if (result.created() == 0) {
+                throw new IllegalStateException("没有任何节点可以下发（原因见批量结果）");
+            }
+            return result.batchId();
+        }
+        return ops.create(targets.get(0), req.opsKind, req.params,
+                req.requester, req.requesterIP, req.reason).id;
+    }
+
+    static String normalizeWhitelistIP(String ip) {
+        if (ip == null) {
+            return "";
+        }
+        String out = ip.strip();
+        int i = out.lastIndexOf(':');
+        if (i >= 0) {
+            if (out.substring(0, i).indexOf(':') < 0) {
+                out = out.substring(0, i);
+            } else if (out.startsWith("[")) {
+                int end = out.indexOf(']');
+                if (end > 0) {
+                    out = out.substring(1, end);
+                }
+            }
+        }
+        return out;
+    }
+
+    static String genDefenseTaskId(String node) {
+        return String.format("dfn-%d-%06x", System.nanoTime(),
+                ThreadLocalRandom.current().nextInt(Integer.MAX_VALUE));
+    }
+}

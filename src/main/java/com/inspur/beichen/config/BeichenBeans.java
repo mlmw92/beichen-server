@@ -11,6 +11,10 @@ import com.inspur.beichen.alert.PipelineStore;
 import com.inspur.beichen.alert.NotifyStore;
 import com.inspur.beichen.alert.RuleStore;
 import com.inspur.beichen.alert.SecurityEventQueue;
+import com.inspur.beichen.approval.ApprovalConfigStore;
+import com.inspur.beichen.approval.ApprovalExecutor;
+import com.inspur.beichen.approval.ApprovalGate;
+import com.inspur.beichen.approval.ApprovalStore;
 import com.inspur.beichen.audit.AuditFilter;
 import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
@@ -33,6 +37,7 @@ import com.inspur.beichen.log.VictoriaLogsClient;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.metrics.VmQueryClient;
 import com.inspur.beichen.node.NodeRegistry;
+import com.inspur.beichen.ops.OpsService;
 import com.inspur.beichen.security.DefenseStore;
 import com.inspur.beichen.security.SecurityStore;
 import com.inspur.beichen.web.BodyLimitFilter;
@@ -164,6 +169,29 @@ public class BeichenBeans {
     @Bean
     public DefenseStore defenseStore(ConfigDocumentStore documents) {
         return new DefenseStore(documents);
+    }
+
+    /** 审批单与审批配置存 config_documents（明文 JSON），与 Go 版共用命名空间。 */
+    @Bean
+    public ApprovalStore approvalStore(ConfigDocumentStore documents) {
+        return new ApprovalStore(
+                new ConfigDocumentPersister(documents, ApprovalStore.NAMESPACE, null, "json"));
+    }
+
+    @Bean
+    public ApprovalConfigStore approvalConfigStore(ConfigDocumentStore documents) {
+        return new ApprovalConfigStore(
+                new ConfigDocumentPersister(documents, ApprovalConfigStore.NAMESPACE, null, "json"));
+    }
+
+    @Bean
+    public ApprovalGate approvalGate(ApprovalStore store, ApprovalConfigStore config, AuditStore audit) {
+        return new ApprovalGate(store, config, audit);
+    }
+
+    @Bean
+    public ApprovalExecutor approvalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
+        return new ApprovalExecutor(defense, nodes, ops);
     }
 
     @Bean
