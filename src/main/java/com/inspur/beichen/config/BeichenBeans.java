@@ -14,10 +14,15 @@ import com.inspur.beichen.alert.SecurityEventQueue;
 import com.inspur.beichen.audit.AuditFilter;
 import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
+import com.inspur.beichen.auth.AuthPrincipal;
+import com.inspur.beichen.auth.AuthService;
+import com.inspur.beichen.auth.AuthStore;
+import com.inspur.beichen.auth.User;
+import com.inspur.beichen.inspect.InspectScheduler;
+import com.inspur.beichen.inspect.InspectService;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.configdoc.KeyMaterial;
-import com.inspur.beichen.auth.AuthService;
 import com.inspur.beichen.auth.TokenService;
 import com.inspur.beichen.log.VictoriaLogsClient;
 import com.inspur.beichen.metrics.RemoteWriteClient;
@@ -26,6 +31,7 @@ import com.inspur.beichen.node.NodeRegistry;
 import com.inspur.beichen.web.BodyLimitFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -35,6 +41,7 @@ import org.springframework.core.Ordered;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.Optional;
 
 @Configuration
 public class BeichenBeans {
@@ -199,5 +206,24 @@ public class BeichenBeans {
     @Bean
     public VictoriaLogsClient victoriaLogsClient(LegacyConfig cfg) {
         return new VictoriaLogsClient(cfg.logVictoriaLogs());
+    }
+
+    /**
+     * 周期化巡检调度：范围折算需要身份仓库与节点管理器，因此在装配层注入解析器；
+     * 未启用认证时没有身份与范围概念，一律按全局处理（与鉴权兼容策略同取向）。
+     */
+    @Bean
+    public InspectScheduler inspectScheduler(InspectService service, ConfigDocumentStore documents,
+                                             AuthService auth, ObjectProvider<AuthStore> users) {
+        return new InspectScheduler(service, documents, username -> {
+            if (!auth.enabled()) {
+                return Optional.of(AuthPrincipal.superAdmin(username == null ? "" : username));
+            }
+            AuthStore store = users.getIfAvailable();
+            if (store == null) {
+                return Optional.empty();
+            }
+            return store.findUser(username).filter(User::enabled).map(store::expand);
+        }, System::currentTimeMillis);
     }
 }

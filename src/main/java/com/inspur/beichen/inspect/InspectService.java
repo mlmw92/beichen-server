@@ -40,8 +40,21 @@ public class InspectService {
     }
 
     public InspectRun run(InspectScope scope, AuthPrincipal principal, String actor) {
+        boolean limited = principal != null && principal.scope() != null
+                && principal.scope().limitsAssets();
+        return run(scope, allowedNodes(principal),
+                limited ? principal.scope().effectiveAssetSelectors() : List.of(), limited, actor);
+    }
+
+    /**
+     * 以显式的节点 / 业务标签范围执行巡检。
+     *
+     * <p>周期化巡检用这个入口：实际范围是「保存时的范围快照 ∩ 触发身份的当前范围」，
+     * 不能从单个身份反推（快照可能比当前身份更窄）。</p>
+     */
+    public InspectRun run(InspectScope scope, List<String> allowedNodes,
+                          List<Scope.AssetScope> labelSelectors, boolean labelLimited, String actor) {
         long at = System.currentTimeMillis();
-        List<String> allowedNodes = allowedNodes(principal);
         List<Asset> candidates = assets.listForInspect(scope == null ? null : scope.type(),
                 scope == null ? null : scope.node(), scope == null ? null : scope.keyword(),
                 allowedNodes, MAX_INSPECT_ASSETS + 1);
@@ -51,7 +64,7 @@ public class InspectService {
         }
         List<Asset> inspected = new ArrayList<>();
         for (Asset a : candidates) {
-            if (assetAllowed(a, principal)) {
+            if (assetAllowed(a, labelSelectors, labelLimited)) {
                 inspected.add(a);
             }
         }
@@ -100,7 +113,7 @@ public class InspectService {
             Baseline bl = store.baselineForType(a.typeKey);
             if (bl != null && bl.assetId() != a.id) {
                 Asset owner = assets.get(bl.assetId());
-                if (owner != null && visible(owner, principal)) {
+                if (owner != null && inScope(owner, allowedNodes, labelSelectors, labelLimited)) {
                     for (Map.Entry<String, String> e : store.snapshotFields(bl.snapshotId()).entrySet()) {
                         String got = cur.get(e.getKey());
                         if (got != null && !sameValue(e.getValue(), got)) {
@@ -236,8 +249,22 @@ public class InspectService {
         if (principal == null || principal.scope() == null || !principal.scope().limitsAssets()) {
             return true;
         }
-        List<Scope.AssetScope> selectors = principal.scope().effectiveAssetSelectors();
-        if (selectors.isEmpty()) {
+        return assetAllowed(asset, principal.scope().effectiveAssetSelectors(), true);
+    }
+
+    static boolean inScope(Asset asset, List<String> allowedNodes,
+                           List<Scope.AssetScope> selectors, boolean limited) {
+        if (allowedNodes != null && !allowedNodes.contains(asset.node)) {
+            return false;
+        }
+        return assetAllowed(asset, selectors, limited);
+    }
+
+    static boolean assetAllowed(Asset asset, List<Scope.AssetScope> selectors, boolean limited) {
+        if (!limited) {
+            return true;
+        }
+        if (selectors == null || selectors.isEmpty()) {
             return false;
         }
         for (Scope.AssetScope selector : selectors) {
