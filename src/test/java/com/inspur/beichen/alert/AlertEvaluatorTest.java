@@ -212,6 +212,29 @@ class AlertEvaluatorTest {
     }
 
     @Test
+    void nodeOfflineEscalationUsesSpecificMessage() {
+        rules.create(AlertRule.builder().name("主机离线").type("node_offline")
+                .severity("warning").forDuration("0s").scope("all").enabled(true)
+                .notify(List.of("webhook"))
+                .escalation(new Escalation(true, 1, "critical", 0, List.of())).build());
+        Node node = nodes.get("n1").orElseThrow();
+        node.status = "offline";
+
+        evaluator.evaluateOnce();
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        clock.addAndGet(60_000);
+        evaluator.evaluateOnce();
+
+        assertEquals(1, notified.size());
+        assertTrue(notified.get(0).message().startsWith("[告警升级]"), notified.get(0).message());
+        assertTrue(notified.get(0).message().contains("持续离线超过升级阈值"),
+                notified.get(0).message());
+        assertEquals("critical", notified.get(0).severity());
+        assertEquals(List.of("webhook"), notified.get(0).notifyChannels());
+    }
+
+    @Test
     void serviceDownFiresAndResolves() {
         rules.create(AlertRule.builder().name("MySQL 服务离线").type("service_down").service("mysql")
                 .severity("critical").forDuration("3m").scope("all").enabled(true).build());
@@ -456,6 +479,90 @@ class AlertEvaluatorTest {
         vm.promql = many;
 
         assertEquals(200, evaluator.evaluateOnce(), "单轮最多处理 200 条序列");
+    }
+
+    @Test
+    void escalatesAfterThresholdAndRepeatsWithoutNewEvents() {
+        createRule(AlertRule.builder()
+                .escalation(new Escalation(true, 5, "critical", 10, List.of("webhook"))));
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+        assertEquals(1, events.added.size(), "首次触发写入一条事件");
+
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+
+        clock.addAndGet(4 * 60_000);
+        evaluator.evaluateOnce();
+        assertEquals(0, notified.size(), "未到升级时长不发送");
+
+        clock.addAndGet(2 * 60_000);
+        evaluator.evaluateOnce();
+        assertEquals(1, notified.size());
+        AlertEvent escalated = notified.get(0);
+        assertEquals("critical", escalated.severity());
+        assertTrue(escalated.message().startsWith("[告警升级]"), escalated.message());
+        assertEquals(List.of("webhook"), escalated.notifyChannels());
+        assertEquals(1, events.added.size(), "升级只通知，不落新事件");
+
+        clock.addAndGet(9 * 60_000);
+        evaluator.evaluateOnce();
+        assertEquals(1, notified.size(), "未到重复间隔不提醒");
+
+        clock.addAndGet(2 * 60_000);
+        evaluator.evaluateOnce();
+        assertEquals(2, notified.size());
+        assertTrue(notified.get(1).message().startsWith("[重复提醒]"));
+        assertEquals("critical", notified.get(1).severity());
+        assertEquals(1, events.added.size());
+    }
+
+    @Test
+    void escalationFallsBackToRuleChannelsAndStopsAfterResolve() {
+        createRule(AlertRule.builder().notify(List.of("webhook"))
+                .escalation(new Escalation(true, 0, "", 5, List.of())));
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        clock.addAndGet(60_000);
+        evaluator.evaluateOnce();
+        assertEquals(1, notified.size());
+        assertEquals("warning", notified.get(0).severity());
+        assertEquals(List.of("webhook"), notified.get(0).notifyChannels(),
+                "升级渠道为空时沿用规则渠道");
+
+        sample("cpu_usage", 80);
+        clock.addAndGet(60_000);
+        evaluator.evaluateOnce();
+        assertEquals("resolved", events.added.get(events.added.size() - 1).state());
+
+        clock.addAndGet(10 * 60_000);
+        evaluator.evaluateOnce();
+        long reminders = notified.stream().filter(e -> e.message().startsWith("[告警升级]")
+                || e.message().startsWith("[重复提醒]")).count();
+        assertEquals(1, reminders, "恢复后不再重复提醒");
+    }
+
+    @Test
+    void disabledEscalationSendsNothing() {
+        createRule(AlertRule.builder()
+                .escalation(new Escalation(false, 0, "critical", 1, List.of("webhook"))));
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        clock.addAndGet(10 * 60_000);
+        evaluator.evaluateOnce();
+        assertEquals(0, notified.size());
     }
 
     @Test

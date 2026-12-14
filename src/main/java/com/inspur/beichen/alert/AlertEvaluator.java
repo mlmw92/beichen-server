@@ -48,6 +48,12 @@ public class AlertEvaluator {
     private static final class State {
         long aboveSince;
         boolean firing;
+        /** 首次触发时间，用于升级计时。 */
+        long firedAt;
+        /** 是否已执行过升级通知。 */
+        boolean escalated;
+        /** 上次升级/重复提醒时间。 */
+        long lastRepeat;
         AlertRule rule;
         /** 主从切换规则：上次评估记录的 role 标签。 */
         String lastRole;
@@ -100,11 +106,81 @@ public class AlertEvaluator {
     /** 事件唯一出口：先落存储，再交给通知派发器；通知异常不影响评估主流程。 */
     private void emit(AlertEvent event) {
         events.add(event);
+        notifyOnly(event);
+    }
+
+    /** 只通知、不落事件：升级与重复提醒使用，避免污染事件列表。 */
+    private void notifyOnly(AlertEvent event) {
         try {
             eventListener.accept(event);
         } catch (RuntimeException e) {
             LOG.warn("告警事件通知派发失败: rule={}, event={}", event.ruleName(), event.id(), e);
         }
+    }
+
+    /**
+     * 已 firing 的告警按升级策略发送一次升级通知，并按 repeatMinutes 周期重复提醒。
+     * 升级事件只走通知，不写入时序库（与 Go 版一致）。
+     */
+    private void maybeEscalate(AlertRule rule, Node node, String instance, double value,
+                               State state, long now) {
+        Escalation esc = rule.escalation();
+        if (esc == null || !esc.enabled() || !state.firing || state.firedAt == 0) {
+            return;
+        }
+        long elapsedMin = (now - state.firedAt) / 60_000;
+        if (!state.escalated && elapsedMin >= esc.afterMinutes()) {
+            state.escalated = true;
+            state.lastRepeat = now;
+            notifyOnly(escalationEvent(rule, node, instance, value, now, "[告警升级] "));
+            return;
+        }
+        if (state.escalated && esc.repeatMinutes() > 0
+                && now - state.lastRepeat >= (long) esc.repeatMinutes() * 60_000) {
+            state.lastRepeat = now;
+            notifyOnly(escalationEvent(rule, node, instance, value, now, "[重复提醒] "));
+        }
+    }
+
+    private AlertEvent escalationEvent(AlertRule rule, Node node, String instance, double value,
+                                       long now, String prefix) {
+        Escalation esc = rule.escalation();
+        String severity = esc.toSeverity() == null || esc.toSeverity().isEmpty()
+                ? rule.severity() : esc.toSeverity();
+        List<String> channels = esc.channels() == null || esc.channels().isEmpty()
+                ? rule.notifyChannels() : esc.channels();
+        String nodeName = node == null ? "" : node.hostname;
+        return AlertEvent.builder()
+                .id(genEventId())
+                .ruleId(rule.id())
+                .ruleName(rule.name())
+                .ruleType(rule.type() == null || rule.type().isEmpty() ? null : rule.type())
+                .node(nodeName)
+                .nodeIp(node == null ? null : node.ip)
+                .instance(instance)
+                .metric(conditionMetric(rule))
+                .value(value)
+                .operator(rule.operator())
+                .threshold(rule.threshold())
+                .severity(severity)
+                .state(AlertEvent.STATE_FIRING)
+                .message(prefix + currentMessage(rule, nodeName, instance, value))
+                .startsAt(now)
+                .notify(channels)
+                .build();
+    }
+
+    /** 升级/重复提醒的当前状态描述，按规则类型给出比阈值文案更贴切的说明。 */
+    private String currentMessage(AlertRule rule, String node, String instance, double value) {
+        String type = rule.type() == null ? "" : rule.type();
+        return switch (type) {
+            case AlertRule.TYPE_NODE_OFFLINE -> "主机 " + node + " 持续离线超过升级阈值";
+            case AlertRule.TYPE_SERVICE_DOWN -> "节点 " + node + " 的 " + rule.service()
+                    + " 实例 " + instanceLabel(instance) + " 持续离线";
+            case AlertRule.TYPE_CLUSTER_FAULT -> "集群 " + rule.service()
+                    + " 状态损坏持续未恢复（实例 " + instanceLabel(instance) + " 节点 " + node + "）";
+            default -> triggerMessage(rule, node, value);
+        };
     }
 
     /** 执行一轮评估，返回本轮产生的事件数（触发 + 恢复）。 */
@@ -170,9 +246,14 @@ public class AlertEvaluator {
                     }
                     if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                         state.firing = true;
+                        state.firedAt = now;
+                        state.escalated = false;
+                        state.lastRepeat = 0;
                         emit(fireEvent(rule, node, sample.instance(), sample.value(), now,
                                 triggerMessage(rule, node.hostname, sample.value())));
                         emitted++;
+                    } else {
+                        maybeEscalate(rule, node, sample.instance(), sample.value(), state, now);
                     }
                 } else {
                     if (state.firing) {
@@ -205,10 +286,15 @@ public class AlertEvaluator {
                 }
                 if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                     state.firing = true;
+                    state.firedAt = now;
+                    state.escalated = false;
+                    state.lastRepeat = 0;
                     emit(fireEvent(rule, node, "", 0, now,
                             "主机 " + node.hostname + " 已离线（Status=offline，最近心跳 "
                                     + formatTs(node.lastSeen) + "）"));
                     emitted++;
+                } else {
+                    maybeEscalate(rule, node, "", 0, state, now);
                 }
             } else {
                 if (state.firing) {
@@ -257,11 +343,16 @@ public class AlertEvaluator {
                     }
                     if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                         state.firing = true;
+                        state.firedAt = now;
+                        state.escalated = false;
+                        state.lastRepeat = 0;
                         emit(fireEvent(rule, node, sample.instance(), sample.value(), now,
                                 "节点 " + node.hostname + " 的 " + rule.service() + " 实例 "
                                         + instanceLabel(sample.instance()) + " 服务离线（"
                                         + metric + "=" + formatFloat(sample.value()) + "）"));
                         emitted++;
+                    } else {
+                        maybeEscalate(rule, node, sample.instance(), sample.value(), state, now);
                     }
                 } else {
                     if (state.firing) {
@@ -375,10 +466,15 @@ public class AlertEvaluator {
                     }
                     if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                         state.firing = true;
+                        state.firedAt = now;
+                        state.escalated = false;
+                        state.lastRepeat = 0;
                         emit(fireEvent(rule, nodeByName(m.node()), m.instance(), m.value(), now,
                                 "集群 " + group + "（" + rule.service() + "）状态损坏：" + fault
                                         + "（实例 " + instanceLabel(m.instance()) + " 节点 " + m.node() + "）"));
                         emitted++;
+                    } else {
+                        maybeEscalate(rule, nodeByName(m.node()), m.instance(), m.value(), state, now);
                     }
                 } else {
                     if (state.firing) {
@@ -666,8 +762,13 @@ public class AlertEvaluator {
             double value = lastValue(s);
             if (!state.firing && now - state.aboveSince >= parseForMillis(rule.forDuration())) {
                 state.firing = true;
+                state.firedAt = now;
+                state.escalated = false;
+                state.lastRepeat = 0;
                 emit(fireEvent(rule, node, id, value, now, promQLMessage(rule, id, value)));
                 emitted++;
+            } else {
+                maybeEscalate(rule, node, id, value, state, now);
             }
         }
 
