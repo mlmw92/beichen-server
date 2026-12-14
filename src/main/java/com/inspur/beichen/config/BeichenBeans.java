@@ -7,6 +7,7 @@ import com.inspur.beichen.alert.InhibitStore;
 import com.inspur.beichen.alert.MaintenanceStore;
 import com.inspur.beichen.alert.GroupingStore;
 import com.inspur.beichen.alert.Notifier;
+import com.inspur.beichen.alert.PipelineStore;
 import com.inspur.beichen.alert.NotifyStore;
 import com.inspur.beichen.alert.RuleStore;
 import com.inspur.beichen.alert.SecurityEventQueue;
@@ -150,8 +151,15 @@ public class BeichenBeans {
     }
 
     @Bean
-    public Notifier notifier(NotifyStore notifyStore) {
-        return new Notifier(notifyStore);
+    public PipelineStore pipelineStore(ConfigDocumentStore documents) {
+        return new PipelineStore(documents);
+    }
+
+    @Bean
+    public Notifier notifier(NotifyStore notifyStore, PipelineStore pipeline) {
+        Notifier notifier = new Notifier(notifyStore);
+        notifier.setPipelineStore(pipeline);
+        return notifier;
     }
 
     @Bean

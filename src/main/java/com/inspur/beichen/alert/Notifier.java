@@ -44,6 +44,7 @@ public class Notifier implements Consumer<AlertEvent> {
     private final HttpClient http;
     private final MailTransport mail;
     private final Executor executor;
+    private PipelineStore pipeline;
 
     public Notifier(NotifyStore store) {
         this(store, HttpClient.newBuilder()
@@ -58,6 +59,24 @@ public class Notifier implements Consumer<AlertEvent> {
         this.http = http;
         this.mail = mail;
         this.executor = executor;
+    }
+
+    /** 注入事件管道；未注入时保持原有通知行为。 */
+    public void setPipelineStore(PipelineStore pipeline) {
+        this.pipeline = pipeline;
+    }
+
+    private AlertEvent applyPipeline(AlertEvent event) {
+        return pipeline == null ? event : pipeline.apply(event);
+    }
+
+    private String render(AlertEvent event, String channel) {
+        return pipeline == null ? event.message() : pipeline.renderMessage(event, channel);
+    }
+
+    private AlertEvent forChannel(AlertEvent event, String channel) {
+        String message = render(event, channel);
+        return message.equals(event.message()) ? event : event.toBuilder().message(message).build();
     }
 
     private static Executor defaultExecutor() {
@@ -103,32 +122,34 @@ public class Notifier implements Consumer<AlertEvent> {
             }
         }
         NotifyConfig cfg = store.get();
+        List<AlertEvent> applied = events.stream().map(this::applyPipeline).toList();
         for (String channel : channels.keySet()) {
             try {
+                List<AlertEvent> out = applied.stream().map(e -> forChannel(e, channel)).toList();
                 switch (channel) {
                     case "email" -> {
                         if (cfg.email.enabled) {
-                            sendGroupEmail(cfg.email, events, headCount);
+                            sendGroupEmail(cfg.email, out, headCount);
                         }
                     }
                     case "webhook" -> {
                         if (cfg.webhook.enabled) {
-                            sendGroupWebhook(cfg.webhook, events);
+                            sendGroupWebhook(cfg.webhook, out);
                         }
                     }
                     case "dingtalk" -> {
                         if (cfg.dingtalk.enabled) {
-                            sendGroupDingTalk(cfg.dingtalk, events, headCount);
+                            sendGroupDingTalk(cfg.dingtalk, out, headCount);
                         }
                     }
                     case "feishu" -> {
                         if (cfg.feishu.enabled) {
-                            sendGroupFeishu(cfg.feishu, events, headCount);
+                            sendGroupFeishu(cfg.feishu, out, headCount);
                         }
                     }
                     case "wecom" -> {
                         if (cfg.wecom.enabled) {
-                            sendGroupWeCom(cfg.wecom, events, headCount);
+                            sendGroupWeCom(cfg.wecom, out, headCount);
                         }
                     }
                     default -> LOG.warn("未知通知渠道: {}", channel);
@@ -146,32 +167,34 @@ public class Notifier implements Consumer<AlertEvent> {
             return;
         }
         NotifyConfig cfg = store.get();
+        AlertEvent applied = applyPipeline(event);
         for (String channel : channels) {
             try {
+                AlertEvent out = forChannel(applied, channel);
                 switch (channel) {
                     case "email" -> {
                         if (cfg.email.enabled) {
-                            sendEmail(cfg.email, event);
+                            sendEmail(cfg.email, out);
                         }
                     }
                     case "webhook" -> {
                         if (cfg.webhook.enabled) {
-                            sendWebhook(cfg.webhook, event);
+                            sendWebhook(cfg.webhook, out);
                         }
                     }
                     case "dingtalk" -> {
                         if (cfg.dingtalk.enabled) {
-                            sendDingTalk(cfg.dingtalk, event);
+                            sendDingTalk(cfg.dingtalk, out);
                         }
                     }
                     case "feishu" -> {
                         if (cfg.feishu.enabled) {
-                            sendFeishu(cfg.feishu, event);
+                            sendFeishu(cfg.feishu, out);
                         }
                     }
                     case "wecom" -> {
                         if (cfg.wecom.enabled) {
-                            sendWeCom(cfg.wecom, event);
+                            sendWeCom(cfg.wecom, out);
                         }
                     }
                     default -> LOG.warn("未知通知渠道: {}", channel);

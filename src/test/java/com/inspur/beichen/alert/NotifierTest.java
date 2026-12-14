@@ -105,6 +105,35 @@ class NotifierTest {
     }
 
     @Test
+    void pipelineRelabelsAndRendersChannelMessage() {
+        NotifyConfig notify = new NotifyConfig();
+        notify.dingtalk.enabled = true;
+        notify.dingtalk.urls = List.of(url("/ding"));
+        store.save(notify, "ops1");
+
+        PipelineConfig pipelineConfig = new PipelineConfig();
+        EnrichRule enrich = new EnrichRule();
+        enrich.target = "team";
+        enrich.value = "ops";
+        pipelineConfig.enrich.add(enrich);
+        TemplateRule template = new TemplateRule();
+        template.name = "钉钉精简版";
+        template.channel = "dingtalk";
+        template.template = "自定义 {{.RuleName}} @{{index .Labels \"team\"}}";
+        pipelineConfig.templates.add(template);
+        PipelineStore pipeline = new PipelineStore(new ConfigDocumentStore(TestDb.newJdbc()));
+        pipeline.save(pipelineConfig);
+
+        Notifier n = notifier((c, s, b) -> {
+        });
+        n.setPipelineStore(pipeline);
+        n.dispatch(event(List.of("dingtalk")));
+
+        assertEquals(List.of("/ding"), paths);
+        assertTrue(bodies.get(0).contains("自定义 CPU 高 @ops"), bodies.get(0));
+    }
+
+    @Test
     void groupTextSummarizesEventsForTextChannels() {
         NotifyConfig cfg = new NotifyConfig();
         cfg.wecom.enabled = true;

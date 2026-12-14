@@ -1,5 +1,8 @@
 package com.inspur.beichen.alert;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -14,7 +17,9 @@ public final class MatchSet {
     private final Map<String, String> matchRegex;
     private final Map<String, Pattern> compiledRegex = new LinkedHashMap<>();
 
-    public MatchSet(Map<String, String> match, Map<String, String> matchRegex) {
+    @JsonCreator
+    public MatchSet(@JsonProperty("match") Map<String, String> match,
+                    @JsonProperty("matchRegex") Map<String, String> matchRegex) {
         this.match = match == null ? Map.of() : Map.copyOf(match);
         this.matchRegex = matchRegex == null ? Map.of() : Map.copyOf(matchRegex);
         for (Map.Entry<String, String> e : this.matchRegex.entrySet()) {
@@ -30,7 +35,15 @@ public final class MatchSet {
         return match;
     }
 
+    public Map<String, String> getMatch() {
+        return match;
+    }
+
     public Map<String, String> matchRegex() {
+        return matchRegex;
+    }
+
+    public Map<String, String> getMatchRegex() {
         return matchRegex;
     }
 
