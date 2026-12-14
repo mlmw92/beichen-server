@@ -33,6 +33,8 @@ import com.inspur.beichen.log.VictoriaLogsClient;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.metrics.VmQueryClient;
 import com.inspur.beichen.node.NodeRegistry;
+import com.inspur.beichen.security.DefenseStore;
+import com.inspur.beichen.security.SecurityStore;
 import com.inspur.beichen.web.BodyLimitFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -150,6 +152,18 @@ public class BeichenBeans {
     @Bean
     public SecurityEventQueue securityEventQueue() {
         return new SecurityEventQueue();
+    }
+
+    /** 安全事件/基线/护栏风险/防护状态存 config_documents（明文 JSON），与 Go 版共用命名空间。 */
+    @Bean
+    public SecurityStore securityStore(ConfigDocumentStore documents) {
+        return new SecurityStore(documents);
+    }
+
+    /** 受控 fail2ban 防护任务存 config_documents（明文 JSON），与 Go 版共用命名空间。 */
+    @Bean
+    public DefenseStore defenseStore(ConfigDocumentStore documents) {
+        return new DefenseStore(documents);
     }
 
     @Bean
