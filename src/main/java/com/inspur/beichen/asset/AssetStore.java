@@ -260,6 +260,60 @@ public class AssetStore {
         return out;
     }
 
+    /**
+     * 巡检用的资产清单：类型 / 节点 / 关键词（同时匹配名称、自然键与属性值），
+     * 默认隐藏已忽略资产。{@code allowedNodes} 为 null 表示不按节点过滤，空列表表示无可见资产。
+     */
+    public List<Asset> listForInspect(String typeKey, String node, String keyword,
+                                      List<String> allowedNodes, int limit) {
+        if (allowedNodes != null && allowedNodes.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder sql = new StringBuilder("""
+                SELECT a.id FROM assets a
+                LEFT JOIN asset_ignored i ON i.asset_id=a.id
+                WHERE i.asset_id IS NULL
+                """);
+        List<Object> args = new ArrayList<>();
+        if (typeKey != null && !typeKey.isBlank()) {
+            sql.append(" AND a.type_key=?");
+            args.add(typeKey.trim());
+        }
+        if (node != null && !node.isBlank()) {
+            sql.append(" AND a.node=?");
+            args.add(node.trim());
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            String like = "%" + keyword.trim() + "%";
+            sql.append("""
+                     AND (a.natural_key LIKE ? OR a.name LIKE ?
+                          OR EXISTS (SELECT 1 FROM asset_attrs v WHERE v.asset_id=a.id AND v.`value` LIKE ?))
+                    """);
+            args.add(like);
+            args.add(like);
+            args.add(like);
+        }
+        if (allowedNodes != null) {
+            sql.append(" AND a.node IN (");
+            for (int i = 0; i < allowedNodes.size(); i++) {
+                sql.append(i == 0 ? "?" : ",?");
+                args.add(allowedNodes.get(i));
+            }
+            sql.append(")");
+        }
+        sql.append(" ORDER BY a.updated_at DESC, a.id DESC LIMIT ?");
+        args.add(Math.max(1, Math.min(limit <= 0 ? 200 : limit, 5001)));
+        List<Long> ids = jdbc.queryForList(sql.toString(), Long.class, args.toArray());
+        List<Asset> out = new ArrayList<>();
+        for (Long id : ids) {
+            Asset a = get(id);
+            if (a != null) {
+                out.add(a);
+            }
+        }
+        return out;
+    }
+
     public Map<String, Long> summary() {
         Map<String, Long> out = new LinkedHashMap<>();
         jdbc.query("""
