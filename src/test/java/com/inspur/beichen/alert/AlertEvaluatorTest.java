@@ -550,6 +550,57 @@ class AlertEvaluatorTest {
     }
 
     @Test
+    void maintenanceWindowSuppressesNotificationsButStillRecordsEvents() {
+        createRule(AlertRule.builder());
+        MaintenanceStore maintenance = new MaintenanceStore(
+                new com.inspur.beichen.configdoc.ConfigDocumentStore(
+                        com.inspur.beichen.TestDb.newJdbc()));
+        maintenance.set(new MaintenanceWindow(true, clock.get(), clock.get() + 10 * 60_000, "割接"));
+        evaluator.setMaintenanceStore(maintenance);
+
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+
+        assertEquals(1, events.added.size(), "维护窗口内事件仍然记录");
+        assertEquals("firing", events.added.get(0).state());
+        assertEquals(0, notified.size(), "维护窗口内不发送通知");
+
+        clock.addAndGet(10 * 60_000);
+        sample("cpu_usage", 80);
+        evaluator.evaluateOnce();
+
+        assertEquals(2, events.added.size());
+        assertEquals("resolved", events.added.get(1).state());
+        assertEquals(1, notified.size(), "窗口结束后恢复通知正常发送");
+        assertEquals("resolved", notified.get(0).state());
+    }
+
+    @Test
+    void disabledMaintenanceWindowDoesNotSuppress() {
+        createRule(AlertRule.builder());
+        MaintenanceStore maintenance = new MaintenanceStore(
+                new com.inspur.beichen.configdoc.ConfigDocumentStore(
+                        com.inspur.beichen.TestDb.newJdbc()));
+        maintenance.set(new MaintenanceWindow(false, clock.get(), clock.get() + 10 * 60_000, ""));
+        evaluator.setMaintenanceStore(maintenance);
+
+        List<AlertEvent> notified = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+
+        assertEquals(1, notified.size());
+        assertEquals("firing", notified.get(0).state());
+    }
+
+    @Test
     void disabledEscalationSendsNothing() {
         createRule(AlertRule.builder()
                 .escalation(new Escalation(false, 0, "critical", 1, List.of("webhook"))));

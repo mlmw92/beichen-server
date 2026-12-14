@@ -79,6 +79,7 @@ public class AlertEvaluator {
     /** 安全事件去重：rule|node|eventId 已按该规则处理过。 */
     private final Map<String, Long> securityRuleEvents = new HashMap<>();
     private SecurityEventQueue securityEvents;
+    private MaintenanceStore maintenance;
     /** 事件通知监听器；默认空实现，装配时指向通知派发器。 */
     private Consumer<AlertEvent> eventListener = event -> {
     };
@@ -97,6 +98,11 @@ public class AlertEvaluator {
         this.securityEvents = securityEvents;
     }
 
+    /** 注入维护窗口；窗口内告警记录但跳过外部通知。 */
+    public void setMaintenanceStore(MaintenanceStore maintenance) {
+        this.maintenance = maintenance;
+    }
+
     /** 注入事件通知监听器；在事件写入存储之后调用，异常由监听器自行处理。 */
     public void setEventListener(Consumer<AlertEvent> eventListener) {
         this.eventListener = eventListener == null ? event -> {
@@ -111,6 +117,9 @@ public class AlertEvaluator {
 
     /** 只通知、不落事件：升级与重复提醒使用，避免污染事件列表。 */
     private void notifyOnly(AlertEvent event) {
+        if (maintenance != null && maintenance.isActive(clock.getAsLong())) {
+            return;
+        }
         try {
             eventListener.accept(event);
         } catch (RuntimeException e) {
