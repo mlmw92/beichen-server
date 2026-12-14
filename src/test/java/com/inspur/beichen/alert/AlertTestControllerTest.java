@@ -88,6 +88,19 @@ class AlertTestControllerTest {
     }
 
     @Test
+    void deliveryFailureReturnsOkFalseWithError() {
+        server.stop(0);
+
+        ResponseEntity<?> response = controller.test("webhook");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) response.getBody();
+        assertEquals(Boolean.FALSE, body.get("ok"));
+        assertNotNull(body.get("error"), "发送失败必须如实回传原因");
+        assertEquals(1, events.added.size(), "通知失败不影响事件落库");
+    }
+
+    @Test
     void unknownChannelDoesNotBlockEventStorage() {
         ResponseEntity<?> response = controller.test("unknown");
 

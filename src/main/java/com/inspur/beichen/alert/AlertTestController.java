@@ -51,7 +51,11 @@ public class AlertTestController {
                 .test(true)
                 .build();
         events.add(event);
-        notifier.dispatch(event);
+        Exception error = notifier.dispatchChecked(event);
+        if (error != null) {
+            return ResponseEntity.ok(Map.of("ok", false,
+                    "error", "渠道通知失败: " + error.getMessage(), "event", event));
+        }
         return ResponseEntity.ok(Map.of("ok", true, "event", event));
     }
 

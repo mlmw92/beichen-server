@@ -1,6 +1,7 @@
 package com.inspur.beichen.alert;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -75,7 +76,8 @@ public class Grouper {
         String key = clusterKey(event);
         Bucket bucket = groups.get(key);
         if (bucket != null && windowMs > 0 && now - bucket.firstAt > windowMs) {
-            emit(key, bucket.pending);
+            // 旧代立即发出；新代从此刻重新计时（与 Go 版 flushKey 的代际口径一致）。
+            emit(bucket.pending);
             bucket.pending.clear();
             bucket.firstAt = now;
             bucket.lastFlushAt = now;
@@ -91,9 +93,15 @@ public class Grouper {
     /** 冲刷到期的分组；返回本轮冲刷的组数（便于调用方观测）。 */
     public int flushDue(long now) {
         int count = 0;
-        for (Map.Entry<String, Bucket> e : groups.entrySet()) {
-            Bucket bucket = e.getValue();
+        Iterator<Map.Entry<String, Bucket>> it = groups.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Bucket> entry = it.next();
+            Bucket bucket = entry.getValue();
             if (bucket.pending.isEmpty()) {
+                // 与 Go 版定时器一致：一个完整间隔内仍无事件的分组被回收，避免键基数导致的内存累积。
+                if (bucket.everFlushed && now - bucket.lastFlushAt >= intervalMs) {
+                    it.remove();
+                }
                 continue;
             }
             long elapsed = now - bucket.lastFlushAt;
@@ -101,8 +109,9 @@ public class Grouper {
             if (elapsed < required) {
                 continue;
             }
-            emit(e.getKey(), bucket.pending);
+            emit(bucket.pending);
             bucket.pending.clear();
+            bucket.firstAt = now;
             bucket.lastFlushAt = now;
             bucket.everFlushed = true;
             count++;
@@ -110,7 +119,7 @@ public class Grouper {
         return count;
     }
 
-    private void emit(String key, List<AlertEvent> events) {
+    private void emit(List<AlertEvent> events) {
         if (events.isEmpty() || flush == null) {
             return;
         }

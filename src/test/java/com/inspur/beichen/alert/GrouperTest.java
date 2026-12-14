@@ -81,6 +81,43 @@ class GrouperTest {
     }
 
     @Test
+    void idleGroupIsReclaimedAfterOneInterval() {
+        List<List<AlertEvent>> flushed = new ArrayList<>();
+        Grouper g = new Grouper(List.of("name"), 30_000, 300_000, flushed::add);
+        g.add(event("r1", "CPU 高", "n1", "warning"), 0);
+        g.flushDue(30_000);
+        assertEquals(1, flushed.size());
+
+        // 空转满一个间隔后分组被回收；新事件重新走首次等待。
+        g.flushDue(330_000);
+        g.add(event("r1", "CPU 高", "n2", "warning"), 400_000);
+        g.flushDue(429_999);
+        assertEquals(1, flushed.size());
+        g.flushDue(430_000);
+        assertEquals(2, flushed.size(), "回收后的新事件按 groupWait 而非 interval 等待");
+    }
+
+    @Test
+    void flushResetsConvergeWindow() {
+        List<List<AlertEvent>> flushed = new ArrayList<>();
+        Grouper g = new Grouper(List.of("name"), 30_000, 300_000, flushed::add);
+        g.setConverge(true, List.of("rule"), 600_000);
+
+        g.add(event("r1", "CPU 高", "n1", "warning"), 0);
+        g.flushDue(30_000);
+        g.add(event("r1", "CPU 高", "n2", "warning"), 340_000);
+        g.flushDue(360_000);
+        assertEquals(2, flushed.size());
+
+        g.add(event("r1", "CPU 高", "n3", "warning"), 400_000);
+        g.add(event("r1", "CPU 高", "n4", "warning"), 700_000);
+        g.flushDue(700_000);
+
+        assertEquals(3, flushed.size(), "代际窗口从上次冲刷起算，不因创建时间提前翻代");
+        assertEquals(2, flushed.get(2).size());
+    }
+
+    @Test
     void disabledConvergeUsesGroupByKey() {
         Grouper g = new Grouper(List.of("name", "host"), 30_000, 60_000, list -> { });
         g.setConverge(false, List.of("rule"), 600_000);

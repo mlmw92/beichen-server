@@ -24,6 +24,7 @@ public class AssetDiscovery {
         if (p == null || p.node == null || p.node.isBlank()) {
             return;
         }
+        Asset host = null;
         try {
             Map<String, String> attrs = new LinkedHashMap<>();
             put(attrs, "ip", p.ip);
@@ -37,7 +38,7 @@ public class AssetDiscovery {
                     put(attrs, "label." + e.getKey(), e.getValue());
                 }
             }
-            store.upsertDiscovered(AssetStore.TYPE_HOST, p.node, p.node, p.node, attrs);
+            host = store.upsertDiscovered(AssetStore.TYPE_HOST, p.node, p.node, p.node, attrs);
         } catch (RuntimeException e) {
             LOG.warn("主机资产发现失败 node={}", p.node, e);
         }
@@ -57,12 +58,25 @@ public class AssetDiscovery {
                     put(attrs, "version", m.version);
                     attrs.put("up", m.up ? "1" : "0");
                     String name = m.name == null || m.name.isBlank() ? "mysql" : m.name;
-                    store.upsertDiscovered(AssetStore.TYPE_MIDDLEWARE,
+                    Asset instance = store.upsertDiscovered(AssetStore.TYPE_MIDDLEWARE,
                             "mysql:" + m.instance, name, p.node, attrs);
+                    linkToHost(instance, host);
                 } catch (RuntimeException e) {
                     LOG.warn("MySQL 资产发现失败 instance={}", m.instance, e);
                 }
             }
+        }
+    }
+
+    /** 建立「实例运行于主机」关系，供影响面的关系邻域使用。 */
+    private void linkToHost(Asset instance, Asset host) {
+        if (instance == null || host == null) {
+            return;
+        }
+        try {
+            store.linkDiscovered(instance.id, host.id, "runs_on");
+        } catch (RuntimeException e) {
+            LOG.warn("资产关系写入失败 instance={}", instance.naturalKey, e);
         }
     }
 

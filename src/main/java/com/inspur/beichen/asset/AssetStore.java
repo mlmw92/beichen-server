@@ -78,7 +78,11 @@ public class AssetStore {
                                   Map<String, String> attrs) {
         long now = System.currentTimeMillis();
         Long id = findId(typeKey, naturalKey);
-        if (id == null) {
+        boolean created = id == null;
+        Asset current = created ? null : get(id);
+        Map<String, String> before = current == null || current.attrs == null
+                ? Map.of() : current.attrs;
+        if (created) {
             KeyHolder kh = new GeneratedKeyHolder();
             jdbc.update(con -> {
                 PreparedStatement ps = con.prepareStatement("""
@@ -96,16 +100,36 @@ public class AssetStore {
             Number key = kh.getKey();
             id = key == null ? findId(typeKey, naturalKey) : key.longValue();
         } else {
+            String nextName = name == null ? "" : name;
+            String nextNode = node == null ? "" : node;
+            if (!sameValue(current.name, nextName)) {
+                appendChange(id, "name", current.name, nextName, "discovery", "", "update", now);
+            }
+            if (!sameValue(current.node, nextNode)) {
+                appendChange(id, "node", current.node, nextNode, "discovery", "", "update", now);
+            }
             jdbc.update("UPDATE assets SET name=?, node=?, updated_at=? WHERE id=?",
-                    name == null ? "" : name, node == null ? "" : node, now, id);
+                    nextName, nextNode, now, id);
         }
         if (id == null) {
             return null;
         }
         if (attrs != null) {
             for (Map.Entry<String, String> e : attrs.entrySet()) {
-                upsertAttr(id, e.getKey(), e.getValue(), "discovery", now);
+                String old = before.get(e.getKey());
+                String value = e.getValue() == null ? "" : e.getValue();
+                if (old != null && sameValue(old, value)) {
+                    continue;
+                }
+                if (upsertAttr(id, e.getKey(), value, "discovery", now) && !created) {
+                    appendChange(id, e.getKey(), old == null ? "" : old, value,
+                            "discovery", "", "update", now);
+                }
             }
+        }
+        if (created) {
+            // 建档记录只写一条：首次导入不产生逐字段变更噪声。
+            appendChange(id, "asset", "", naturalKey, "discovery", "", "initial", now);
         }
         jdbc.update("""
                 INSERT INTO asset_seen(asset_id, last_seen_at) VALUES(?,?)
@@ -114,7 +138,31 @@ public class AssetStore {
         return get(id);
     }
 
-    private void upsertAttr(long assetId, String key, String value, String source, long now) {
+    /** 写入一条资产变更记录；影响面的「近期变更」依赖它。 */
+    private void appendChange(long assetId, String field, String oldValue, String newValue,
+                              String source, String actor, String kind, long at) {
+        jdbc.update("""
+                INSERT INTO asset_changes(asset_id, field, old_value, new_value, source, actor, kind, at, request_id)
+                VALUES(?,?,?,?,?,?,?,?,'')
+                """, assetId, field, oldValue == null ? "" : oldValue,
+                newValue == null ? "" : newValue, source, actor, kind, at);
+    }
+
+    /** 值比较口径与巡检一致：忽略首尾空白与大小写。 */
+    private static boolean sameValue(String a, String b) {
+        return (a == null ? "" : a.trim()).equalsIgnoreCase(b == null ? "" : b.trim());
+    }
+
+    /** 建立采集发现的关系；重复建立幂等，人工关系不被降级。 */
+    public void linkDiscovered(long fromId, long toId, String kind) {
+        jdbc.update("""
+                INSERT INTO asset_links(from_id, to_id, kind, source, created_at)
+                VALUES(?,?,?,'discovery',?)
+                ON DUPLICATE KEY UPDATE source=source
+                """, fromId, toId, kind, System.currentTimeMillis());
+    }
+
+    private boolean upsertAttr(long assetId, String key, String value, String source, long now) {
         String existingSource = null;
         try {
             existingSource = jdbc.queryForObject(
@@ -123,13 +171,14 @@ public class AssetStore {
         } catch (EmptyResultDataAccessException ignored) {
         }
         if ("manual".equals(existingSource)) {
-            return;
+            return false;
         }
         jdbc.update("""
                 INSERT INTO asset_attrs(asset_id, `key`, `value`, source, updated_at, updated_by)
                 VALUES(?,?,?,?,?,'')
                 ON DUPLICATE KEY UPDATE `value`=VALUES(`value`), updated_at=VALUES(updated_at)
                 """, assetId, key, value == null ? "" : value, source, now);
+        return true;
     }
 
     public Long findId(String typeKey, String naturalKey) {
@@ -311,8 +360,8 @@ public class AssetStore {
         if (root == null) {
             return Map.of();
         }
-        int hops = Math.max(1, Math.min(depth <= 0 ? 2 : depth, 4));
-        int cap = Math.max(1, Math.min(maxNodes <= 0 ? 100 : maxNodes, 200));
+        int hops = Math.max(1, Math.min(depth <= 0 ? 2 : depth, 3));
+        int cap = Math.max(1, Math.min(maxNodes <= 0 ? 200 : maxNodes, 500));
         Map<Long, Integer> distance = new LinkedHashMap<>();
         List<Map<String, Object>> edges = new ArrayList<>();
         Set<String> seenEdges = new HashSet<>();

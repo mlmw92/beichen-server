@@ -153,6 +153,7 @@ public class PipelineStore {
             int cursor = 0;
             while (m.find()) {
                 require(m.start() >= cursor, "templates[" + i + "]: 模板括号未闭合");
+                validateExpression(m.group(1), "templates[" + i + "]");
                 cursor = m.end();
             }
             require(cursor == t.template.length() || !t.template.substring(cursor).contains("{{"),
@@ -160,6 +161,29 @@ public class PipelineStore {
             validateWhen(t.when, "templates[" + i + "].when");
         }
     }
+
+    /** 模板只支持事件字段、{@code index .Labels "k"} 与 {@code ts 表达式}；其余语法明确拒绝。 */
+    private static void validateExpression(String raw, String prefix) {
+        String expr = raw == null ? "" : raw.trim();
+        if (expr.startsWith("ts ")) {
+            validateExpression(expr.substring(3), prefix);
+            return;
+        }
+        if (expr.startsWith("index ")) {
+            require(INDEX_LABELS.matcher(expr.substring(6).trim()).matches(),
+                    prefix + ": index 语法应为 {{index .Labels \"key\"}}");
+            return;
+        }
+        require(FIELDS.contains(expr), prefix + ": 不支持的模板表达式 {{" + expr + "}}");
+    }
+
+    private static final Pattern INDEX_LABELS =
+            Pattern.compile("^\\.Labels\\s+[\"']([^\"']+)[\"']$");
+
+    private static final java.util.Set<String> FIELDS = java.util.Set.of(
+            ".ID", ".RuleID", ".RuleName", ".Node", ".NodeIP", ".Instance", ".Metric",
+            ".Value", ".Operator", ".Threshold", ".Severity", ".State", ".Message",
+            ".StartsAt", ".EndsAt");
 
     private static void validateWhen(MatchSet when, String prefix) {
         if (when == null || when.matchRegex() == null) {

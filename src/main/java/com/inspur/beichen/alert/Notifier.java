@@ -45,6 +45,7 @@ public class Notifier implements Consumer<AlertEvent> {
     private final MailTransport mail;
     private final Executor executor;
     private PipelineStore pipeline;
+    private GroupingStore grouping;
 
     public Notifier(NotifyStore store) {
         this(store, HttpClient.newBuilder()
@@ -64,6 +65,11 @@ public class Notifier implements Consumer<AlertEvent> {
     /** 注入事件管道；未注入时保持原有通知行为。 */
     public void setPipelineStore(PipelineStore pipeline) {
         this.pipeline = pipeline;
+    }
+
+    /** 注入分组配置；收敛开启时批量通知合并为「头部 + 摘要」。 */
+    public void setGroupingStore(GroupingStore grouping) {
+        this.grouping = grouping;
     }
 
     private AlertEvent applyPipeline(AlertEvent event) {
@@ -107,102 +113,136 @@ public class Notifier implements Consumer<AlertEvent> {
         dispatchGroup(events, 5);
     }
 
-    /** 按一组事件涉及的渠道合并发送；每个渠道只收到一条汇总通知。 */
+    /**
+     * 按「订阅渠道集合」把一批事件分组发送：每个渠道只收到订阅它的那部分告警，
+     * 避免规则 A 的告警串发到规则 B 的渠道（与 Go 版 flushGroup 一致）。
+     */
     public void dispatchGroup(List<AlertEvent> events, int headCount) {
         if (events == null || events.isEmpty()) {
             return;
         }
-        LinkedHashMap<String, Boolean> channels = new LinkedHashMap<>();
-        for (AlertEvent event : events) {
+        List<AlertEvent> applied = events.stream().map(this::applyPipeline).toList();
+        LinkedHashMap<String, List<AlertEvent>> byChannels = new LinkedHashMap<>();
+        for (AlertEvent event : applied) {
             List<String> selected = event.notifyChannels();
-            if (selected != null) {
-                for (String channel : selected) {
-                    channels.put(channel, Boolean.TRUE);
-                }
+            if (selected == null || selected.isEmpty()) {
+                continue;
             }
+            List<String> sorted = new java.util.ArrayList<>(selected);
+            java.util.Collections.sort(sorted);
+            byChannels.computeIfAbsent(String.join("|", sorted), k -> new java.util.ArrayList<>())
+                    .add(event);
         }
         NotifyConfig cfg = store.get();
-        List<AlertEvent> applied = events.stream().map(this::applyPipeline).toList();
-        for (String channel : channels.keySet()) {
-            try {
-                List<AlertEvent> out = applied.stream().map(e -> forChannel(e, channel)).toList();
-                switch (channel) {
-                    case "email" -> {
-                        if (cfg.email.enabled) {
-                            sendGroupEmail(cfg.email, out, headCount);
-                        }
+        GroupingConfig groupingConfig = grouping == null ? null : grouping.get();
+        boolean converge = groupingConfig != null && groupingConfig.convergeEnabled();
+        int limit = groupingConfig != null ? groupingConfig.headCount() : headCount;
+        for (Map.Entry<String, List<AlertEvent>> entry : byChannels.entrySet()) {
+            List<AlertEvent> group = entry.getValue();
+            for (String channel : entry.getKey().split("\\|")) {
+                try {
+                    List<AlertEvent> out = group.stream().map(e -> forChannel(e, channel)).toList();
+                    if (converge) {
+                        // 收敛必须在模板渲染之后：摘要追加到头部描述，先收敛会被模板覆盖。
+                        out = Converger.converge(out, limit, List.of());
                     }
-                    case "webhook" -> {
-                        if (cfg.webhook.enabled) {
-                            sendGroupWebhook(cfg.webhook, out);
+                    switch (channel) {
+                        case "email" -> {
+                            if (cfg.email.enabled) {
+                                sendGroupEmail(cfg.email, out, limit);
+                            }
                         }
-                    }
-                    case "dingtalk" -> {
-                        if (cfg.dingtalk.enabled) {
-                            sendGroupDingTalk(cfg.dingtalk, out, headCount);
+                        case "webhook" -> {
+                            if (cfg.webhook.enabled) {
+                                sendGroupWebhook(cfg.webhook, out);
+                            }
                         }
-                    }
-                    case "feishu" -> {
-                        if (cfg.feishu.enabled) {
-                            sendGroupFeishu(cfg.feishu, out, headCount);
+                        case "dingtalk" -> {
+                            if (cfg.dingtalk.enabled) {
+                                sendGroupDingTalk(cfg.dingtalk, out, limit);
+                            }
                         }
-                    }
-                    case "wecom" -> {
-                        if (cfg.wecom.enabled) {
-                            sendGroupWeCom(cfg.wecom, out, headCount);
+                        case "feishu" -> {
+                            if (cfg.feishu.enabled) {
+                                sendGroupFeishu(cfg.feishu, out, limit);
+                            }
                         }
+                        case "wecom" -> {
+                            if (cfg.wecom.enabled) {
+                                sendGroupWeCom(cfg.wecom, out, limit);
+                            }
+                        }
+                        default -> LOG.warn("未知通知渠道: {}", channel);
                     }
-                    default -> LOG.warn("未知通知渠道: {}", channel);
+                } catch (Exception e) {
+                    LOG.warn("分组通知发送失败: channel={}, count={}", channel, group.size(), e);
                 }
-            } catch (Exception e) {
-                LOG.warn("分组通知发送失败: channel={}, count={}", channel, events.size(), e);
             }
         }
     }
 
     /** 同步派发，供测试与需要确定性的调用方使用。 */
     public void dispatch(AlertEvent event) {
+        Exception error = dispatchChecked(event);
+        if (error != null) {
+            LOG.warn("通知发送失败: rule={}, event={}", event.ruleName(), event.id(), error);
+        }
+    }
+
+    /**
+     * 同步派发并返回首个失败原因；全部成功返回 null。
+     * 手动测试告警据此把失败如实回传给调用方（与 Go 版 ok=false + error 一致）。
+     */
+    public Exception dispatchChecked(AlertEvent event) {
         List<String> channels = event.notifyChannels();
         if (channels == null || channels.isEmpty()) {
-            return;
+            return null;
         }
         NotifyConfig cfg = store.get();
         AlertEvent applied = applyPipeline(event);
+        Exception first = null;
         for (String channel : channels) {
             try {
-                AlertEvent out = forChannel(applied, channel);
-                switch (channel) {
-                    case "email" -> {
-                        if (cfg.email.enabled) {
-                            sendEmail(cfg.email, out);
-                        }
-                    }
-                    case "webhook" -> {
-                        if (cfg.webhook.enabled) {
-                            sendWebhook(cfg.webhook, out);
-                        }
-                    }
-                    case "dingtalk" -> {
-                        if (cfg.dingtalk.enabled) {
-                            sendDingTalk(cfg.dingtalk, out);
-                        }
-                    }
-                    case "feishu" -> {
-                        if (cfg.feishu.enabled) {
-                            sendFeishu(cfg.feishu, out);
-                        }
-                    }
-                    case "wecom" -> {
-                        if (cfg.wecom.enabled) {
-                            sendWeCom(cfg.wecom, out);
-                        }
-                    }
-                    default -> LOG.warn("未知通知渠道: {}", channel);
-                }
+                sendOne(cfg, channel, forChannel(applied, channel));
             } catch (Exception e) {
                 LOG.warn("通知发送失败: channel={}, rule={}, event={}", channel,
                         event.ruleName(), event.id(), e);
+                if (first == null) {
+                    first = e;
+                }
             }
+        }
+        return first;
+    }
+
+    private void sendOne(NotifyConfig cfg, String channel, AlertEvent out) throws Exception {
+        switch (channel) {
+            case "email" -> {
+                if (cfg.email.enabled) {
+                    sendEmail(cfg.email, out);
+                }
+            }
+            case "webhook" -> {
+                if (cfg.webhook.enabled) {
+                    sendWebhook(cfg.webhook, out);
+                }
+            }
+            case "dingtalk" -> {
+                if (cfg.dingtalk.enabled) {
+                    sendDingTalk(cfg.dingtalk, out);
+                }
+            }
+            case "feishu" -> {
+                if (cfg.feishu.enabled) {
+                    sendFeishu(cfg.feishu, out);
+                }
+            }
+            case "wecom" -> {
+                if (cfg.wecom.enabled) {
+                    sendWeCom(cfg.wecom, out);
+                }
+            }
+            default -> LOG.warn("未知通知渠道: {}", channel);
         }
     }
 
@@ -235,9 +275,9 @@ public class Notifier implements Consumer<AlertEvent> {
 
     private void sendGroupWebhook(NotifyConfig.Webhook cfg, List<AlertEvent> events) throws Exception {
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("type", "alert_group");
+        payload.put("group", true);
         payload.put("count", events.size());
-        payload.put("alerts", events);
+        payload.put("events", events);
         String body = JSON.writeValueAsString(payload);
         for (String url : cfg.urls) {
             postJson(url, body);
@@ -312,6 +352,10 @@ public class Notifier implements Consumer<AlertEvent> {
             text.append(i + 1).append(". [").append(severityLabel(String.valueOf(e.severity())))
                     .append("] ").append(e.ruleName()).append(" @").append(e.node())
                     .append(" ").append(time(e.startsAt())).append("\n");
+            if (e.message() != null && !e.message().isEmpty()) {
+                // 收敛摘要写在头部描述里；文本渠道必须带上描述，否则摘要不可见。
+                text.append("   描述: ").append(e.message()).append("\n");
+            }
         }
         if (events.size() > limit) {
             text.append("……其余 ").append(events.size() - limit).append(" 条略\n");

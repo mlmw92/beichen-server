@@ -115,6 +115,20 @@ class PipelineStoreTest {
         badWhen.enrich.add(enrich);
         assertTrue(assertThrows(IllegalArgumentException.class, () -> store.save(badWhen))
                 .getMessage().contains("正则"));
+
+        PipelineConfig badExpr = new PipelineConfig();
+        TemplateRule exprTemplate = new TemplateRule();
+        exprTemplate.template = "{{.RuleName}} {{.NoSuchField}}";
+        badExpr.templates.add(exprTemplate);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> store.save(badExpr))
+                .getMessage().contains("不支持的模板表达式"), "非法表达式必须明确拒绝，不能静默渲染为空");
+
+        PipelineConfig badIndex = new PipelineConfig();
+        TemplateRule indexTemplate = new TemplateRule();
+        indexTemplate.template = "{{index .Labels}}";
+        badIndex.templates.add(indexTemplate);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> store.save(badIndex))
+                .getMessage().contains("index 语法"));
     }
 
     @Test

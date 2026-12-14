@@ -235,11 +235,7 @@ public class AlertEvaluator {
                     ? entry.event : event;
             events.add(stored);
             if (!stored.isSuppressed()) {
-                if (grouper != null && AlertEvent.STATE_FIRING.equals(stored.state())) {
-                    grouper.add(stored, now);
-                } else {
-                    notifyOnly(stored);
-                }
+                notifyEvent(stored, now);
             }
         }
         // 源告警消失后补发此前被抑制的目标告警通知。
@@ -251,7 +247,7 @@ public class AlertEvaluator {
             if (pending.stream().anyMatch(p -> firingKey(p).equals(e.getKey()))) {
                 continue;
             }
-            notifyOnly(entry.event);
+            notifyEvent(entry.event, now);
         }
         pending.clear();
     }
@@ -305,6 +301,18 @@ public class AlertEvaluator {
         return true;
     }
 
+    /** 统一通知出口：分组开启时所有状态都进入分组器（与 Go 版一致），否则逐条通知。 */
+    private void notifyEvent(AlertEvent event, long now) {
+        if (event.isSuppressed()) {
+            return;
+        }
+        if (grouper != null) {
+            grouper.add(event, now);
+        } else {
+            notifyOnly(event);
+        }
+    }
+
     /** 只通知、不落事件：升级与重复提醒使用，避免污染事件列表。 */
     private void notifyOnly(AlertEvent event) {
         if (event.isSuppressed()) {
@@ -334,13 +342,13 @@ public class AlertEvaluator {
         if (!state.escalated && elapsedMin >= esc.afterMinutes()) {
             state.escalated = true;
             state.lastRepeat = now;
-            notifyOnly(escalationEvent(rule, node, instance, value, now, "[告警升级] "));
+            notifyEvent(escalationEvent(rule, node, instance, value, now, "[告警升级] "), now);
             return;
         }
         if (state.escalated && esc.repeatMinutes() > 0
                 && now - state.lastRepeat >= (long) esc.repeatMinutes() * 60_000) {
             state.lastRepeat = now;
-            notifyOnly(escalationEvent(rule, node, instance, value, now, "[重复提醒] "));
+            notifyEvent(escalationEvent(rule, node, instance, value, now, "[重复提醒] "), now);
         }
     }
 

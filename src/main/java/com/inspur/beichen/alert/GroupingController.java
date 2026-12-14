@@ -34,6 +34,6 @@ public class GroupingController {
             return ResponseEntity.badRequest().body(Map.of("error", "请求体不能为空"));
         }
         store.save(body);
-        return ResponseEntity.ok(store.get());
+        return ResponseEntity.ok(Map.of("status", "ok", "config", store.get()));
     }
 }

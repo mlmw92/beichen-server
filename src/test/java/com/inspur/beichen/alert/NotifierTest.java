@@ -98,10 +98,63 @@ class NotifierTest {
 
         assertEquals(1, paths.size());
         String body = bodies.get(0);
+        assertTrue(body.contains("\"group\":true"), body);
         assertTrue(body.contains("\"count\":2"), body);
-        assertTrue(body.contains("\"alerts\""), body);
+        assertTrue(body.contains("\"events\""), body);
         assertTrue(body.contains("n1"), body);
         assertTrue(body.contains("n2"), body);
+    }
+
+    @Test
+    void groupedBatchOnlyGoesToChannelsSubscribedByItsEvents() {
+        NotifyConfig cfg = new NotifyConfig();
+        cfg.webhook.enabled = true;
+        cfg.webhook.urls = List.of(url("/hook"));
+        cfg.wecom.enabled = true;
+        cfg.wecom.urls = List.of(url("/wecom"));
+        store.save(cfg, "ops1");
+
+        notifier((c, s, b) -> {
+        }).dispatchGroup(List.of(event("n1", List.of("webhook")),
+                event("n2", List.of("wecom"))));
+
+        assertEquals(2, paths.size(), "每个渠道只收到订阅它的那部分告警");
+        String webhook = bodies.get(paths.indexOf("/hook"));
+        String wecom = bodies.get(paths.indexOf("/wecom"));
+        assertTrue(webhook.contains("\"node\":\"n1\"") && !webhook.contains("\"node\":\"n2\""), webhook);
+        assertTrue(wecom.contains("@n2") && !wecom.contains("@n1"), wecom);
+    }
+
+    @Test
+    void convergeMergesBatchIntoHeadWithSummary() {
+        NotifyConfig cfg = new NotifyConfig();
+        cfg.webhook.enabled = true;
+        cfg.webhook.urls = List.of(url("/hook"));
+        store.save(cfg, "ops1");
+
+        GroupingStore grouping = new GroupingStore(new ConfigDocumentStore(TestDb.newJdbc()));
+        GroupingConfig gc = new GroupingConfig();
+        gc.enabled = true;
+        gc.converge = true;
+        gc.headCount = 2;
+        grouping.save(gc);
+
+        Notifier n = notifier((c, s, b) -> {
+        });
+        n.setGroupingStore(grouping);
+
+        AlertEvent critical = event("n3", List.of("webhook")).toBuilder()
+                .severity("critical").ruleName("磁盘满").build();
+        n.dispatchGroup(List.of(event("n1", List.of("webhook")),
+                event("n2", List.of("webhook")), critical));
+
+        assertEquals(1, paths.size());
+        String body = bodies.get(0);
+        assertTrue(body.contains("\"group\":true"), body);
+        assertTrue(body.contains("\"count\":1"), body);
+        assertTrue(body.contains("磁盘满"), body);
+        assertTrue(body.contains("【告警收敛】共 3 条告警合并为 1 条"), body);
+        assertTrue(body.contains("Top 2"), body);
     }
 
     @Test

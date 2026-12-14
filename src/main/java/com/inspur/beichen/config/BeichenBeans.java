@@ -156,9 +156,11 @@ public class BeichenBeans {
     }
 
     @Bean
-    public Notifier notifier(NotifyStore notifyStore, PipelineStore pipeline) {
+    public Notifier notifier(NotifyStore notifyStore, PipelineStore pipeline,
+                             GroupingStore grouping) {
         Notifier notifier = new Notifier(notifyStore);
         notifier.setPipelineStore(pipeline);
+        notifier.setGroupingStore(grouping);
         return notifier;
     }
 

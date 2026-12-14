@@ -755,6 +755,39 @@ class AlertEvaluatorTest {
         assertTrue(batches.get(0).stream().allMatch(e -> "firing".equals(e.state())));
     }
 
+    @Test
+    void groupingAlsoBatchesResolvedNotifications() {
+        GroupingStore grouping = new GroupingStore(new ConfigDocumentStore(TestDb.newJdbc()));
+        grouping.save(new GroupingConfig(true, List.of("name"), "10s", "1m",
+                true, List.of("rule", "severity"), "10m", 5));
+        evaluator.setGroupingStore(grouping);
+        List<AlertEvent> notified = new ArrayList<>();
+        List<List<AlertEvent>> batches = new ArrayList<>();
+        evaluator.setEventListener(notified::add);
+        evaluator.setGroupListener(batches::add);
+        registerNode("n1", "prod", "10.0.0.1");
+
+        createRule(AlertRule.builder());
+        sample("cpu_usage", 95);
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+        clock.addAndGet(10_000);
+        evaluator.evaluateOnce();
+        assertEquals(1, batches.size(), "firing 先进入分组");
+        batches.clear();
+
+        sample("cpu_usage", 10);
+        clock.addAndGet(60_000);
+        evaluator.evaluateOnce();
+        assertTrue(notified.isEmpty(), "恢复通知同样进入分组器");
+        clock.addAndGet(10_000);
+        evaluator.evaluateOnce();
+
+        assertEquals(1, batches.size());
+        assertEquals("resolved", batches.get(0).get(0).state());
+    }
+
     /** 只记录事件，不写时序库。 */
     static class RecordingStore extends AlertEventStore {
         final List<AlertEvent> added = new ArrayList<>();

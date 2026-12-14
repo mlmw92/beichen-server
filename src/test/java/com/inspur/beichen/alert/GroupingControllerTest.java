@@ -37,7 +37,10 @@ class GroupingControllerTest {
                 true, List.of("rule"), "3m", 8);
         ResponseEntity<?> response = controller.put(cfg);
         assertEquals(200, response.getStatusCode().value());
-        assertEquals(cfg, response.getBody());
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> body = (java.util.Map<String, Object>) response.getBody();
+        assertEquals("ok", body.get("status"), "与 Go 版一致：返回 status + 生效配置");
+        assertEquals(cfg, body.get("config"));
         assertTrue(store.get().enabled());
         assertEquals(8, store.get().headCount());
     }

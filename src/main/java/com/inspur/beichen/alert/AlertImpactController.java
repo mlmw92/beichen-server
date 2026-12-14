@@ -62,7 +62,7 @@ public class AlertImpactController {
         List<Asset> visible = new ArrayList<>();
         List<Map<String, Object>> views = new ArrayList<>();
         for (Asset a : matched) {
-            if (!visible(a.node, principal)) {
+            if (!visible(a, principal)) {
                 continue;
             }
             visible.add(a);
@@ -117,7 +117,8 @@ public class AlertImpactController {
         List<Map<String, Object>> nodeViews = new ArrayList<>();
         for (Map<String, Object> n : rawNodes) {
             String nodeName = (String) n.get("node");
-            if (!visible(nodeName, principal)) {
+            Asset asset = assets.get(((Number) n.get("id")).longValue());
+            if (asset == null || !visible(asset, principal)) {
                 continue;
             }
             String key = key((String) n.get("typeKey"), (String) n.get("naturalKey"));
@@ -156,13 +157,36 @@ public class AlertImpactController {
         return out;
     }
 
-    private boolean visible(String assetNode, AuthPrincipal principal) {
+    /** 资源范围的两个维度：节点分组 + 业务标签；受限用户任一维度不可见即不出现。 */
+    private boolean visible(Asset asset, AuthPrincipal principal) {
         if (principal == null || principal.isGlobal()) {
             return true;
         }
-        Node node = assetNode == null || assetNode.isEmpty()
-                ? null : nodes.get(assetNode).orElse(null);
-        return node != null && principal.canAccessGroup(node.group);
+        Node node = asset.node == null || asset.node.isEmpty()
+                ? null : nodes.get(asset.node).orElse(null);
+        if (node == null || !principal.canAccessGroup(node.group)) {
+            return false;
+        }
+        return assetAllowed(asset, principal);
+    }
+
+    /** 业务标签维度：台账把标签存在 attrs 的 {@code label.<key>} 上。 */
+    private static boolean assetAllowed(Asset asset, AuthPrincipal principal) {
+        if (principal.scope() == null || !principal.scope().limitsAssets()) {
+            return true;
+        }
+        List<com.inspur.beichen.auth.Scope.AssetScope> selectors =
+                principal.scope().effectiveAssetSelectors();
+        if (selectors.isEmpty()) {
+            return false;
+        }
+        for (com.inspur.beichen.auth.Scope.AssetScope selector : selectors) {
+            String value = asset.attrs == null ? null : asset.attrs.get("label." + selector.key);
+            if (selector.value.equals(value)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Map<String, Object> assetView(Asset a) {
@@ -182,13 +206,17 @@ public class AlertImpactController {
         return (typeKey == null ? "" : typeKey) + "|" + (naturalKey == null ? "" : naturalKey);
     }
 
+    /** 跳数默认 2、上限 3（与 Go 版 DefaultTopologyDepth / MaxTopologyDepth 一致）。 */
     private static int parseDepth(String value) {
         try {
             if (value == null || value.isBlank()) {
                 return 2;
             }
             int parsed = Integer.parseInt(value.trim());
-            return Math.max(1, Math.min(parsed, 4));
+            if (parsed <= 0) {
+                return 2;
+            }
+            return Math.min(parsed, 3);
         } catch (NumberFormatException e) {
             return 2;
         }
