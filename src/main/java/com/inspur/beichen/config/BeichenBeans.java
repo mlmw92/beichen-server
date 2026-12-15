@@ -37,6 +37,7 @@ import com.inspur.beichen.log.VictoriaLogsClient;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.metrics.VmQueryClient;
 import com.inspur.beichen.node.NodeRegistry;
+import com.inspur.beichen.ops.OpsFileStore;
 import com.inspur.beichen.ops.OpsService;
 import com.inspur.beichen.security.DefenseStore;
 import com.inspur.beichen.security.SecurityStore;
@@ -187,6 +188,15 @@ public class BeichenBeans {
     @Bean
     public ApprovalGate approvalGate(ApprovalStore store, ApprovalConfigStore config, AuditStore audit) {
         return new ApprovalGate(store, config, audit);
+    }
+
+    /**
+     * 文件分发内容与索引存 config_documents：索引 {@code ops_files}，内容
+     * {@code ops_file_content:<ref>}（配置主密钥时 AES-GCM 加密）。
+     */
+    @Bean
+    public OpsFileStore opsFileStore(ConfigDocumentStore documents, KeyMaterial keys) {
+        return new OpsFileStore(documents, keys.masterKey());
     }
 
     @Bean

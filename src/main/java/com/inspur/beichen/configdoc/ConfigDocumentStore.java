@@ -34,6 +34,16 @@ public class ConfigDocumentStore {
         }
     }
 
+    public boolean exists(String namespace) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM config_documents WHERE namespace = ?", Integer.class, namespace);
+        return count != null && count > 0;
+    }
+
+    public void delete(String namespace) {
+        jdbc.update("DELETE FROM config_documents WHERE namespace = ?", namespace);
+    }
+
     public long save(String namespace, String payload, long expectedVersion, String updatedBy) {
         long now = System.currentTimeMillis();
         if (expectedVersion == 0) {

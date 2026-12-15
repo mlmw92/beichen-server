@@ -20,18 +20,30 @@ public class OpsStore {
 
     private final JdbcTemplate jdbc;
     private final AtomicLong counter = new AtomicLong(System.currentTimeMillis());
+    private OpsFileStore files;
 
     public OpsStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 
+    /** 注入文件分发的内容存储（领取 file.push 任务时注入内容，淘汰时判断引用是否在用）。 */
+    public void setFileStore(OpsFileStore files) {
+        this.files = files;
+    }
+
     public OpsTask create(String node, String kind, Map<String, String> params,
                           String operator, String operatorIP, String reason) {
-        return create(node, kind, params, operator, operatorIP, reason, "");
+        return create(node, kind, params, operator, operatorIP, reason, "", null);
     }
 
     public OpsTask create(String node, String kind, Map<String, String> params,
                           String operator, String operatorIP, String reason, String batchId) {
+        return create(node, kind, params, operator, operatorIP, reason, batchId, null);
+    }
+
+    public OpsTask create(String node, String kind, Map<String, String> params,
+                          String operator, String operatorIP, String reason, String batchId,
+                          OpsFileRecord file) {
         long now = System.currentTimeMillis();
         OpsTask t = new OpsTask();
         t.id = String.valueOf(counter.incrementAndGet());
@@ -45,6 +57,7 @@ public class OpsStore {
         t.operator = operator;
         t.operatorIP = operatorIP;
         t.reason = reason;
+        t.file = file;
         save(t);
         return t;
     }
@@ -116,25 +129,93 @@ public class OpsStore {
         if (rows.isEmpty()) {
             return null;
         }
+        OpsTask t;
         try {
-            OpsTask t = OM.readValue(rows.get(0), OpsTask.class);
-            long now = System.currentTimeMillis();
-            if (t.expireAt > 0 && now > t.expireAt) {
-                t.state = OpsState.EXPIRED;
-                t.message = "任务超时未领取";
-                save(t);
-                return null;
-            }
-            t.state = OpsState.DELIVERED;
-            t.deliveredAt = now;
-            String json = OM.writeValueAsString(t);
-            int updated = jdbc.update(
-                    "UPDATE ops_tasks SET state = 'delivered', task_json = ? WHERE id = ? AND state = 'queued'",
-                    json, t.id);
-            return updated == 0 ? null : t;
+            t = OM.readValue(rows.get(0), OpsTask.class);
         } catch (Exception e) {
             throw new IllegalStateException("领取操作任务失败", e);
         }
+        long now = System.currentTimeMillis();
+        if (t.expireAt > 0 && now > t.expireAt) {
+            t.state = OpsState.EXPIRED;
+            t.message = "任务超时未领取";
+            save(t);
+            return null;
+        }
+        t.state = OpsState.DELIVERED;
+        t.deliveredAt = now;
+        int updated;
+        try {
+            String json = OM.writeValueAsString(t);
+            updated = jdbc.update(
+                    "UPDATE ops_tasks SET state = 'delivered', task_json = ? WHERE id = ? AND state = 'queued'",
+                    json, t.id);
+        } catch (Exception e) {
+            throw new IllegalStateException("领取操作任务失败", e);
+        }
+        if (updated == 0) {
+            return null;
+        }
+        // file.push 的内容在领取时才注入（只进下发副本，不落任务存储）。
+        // 注入失败必须让任务明确失败并带上原因，而不是下发一条没有内容的指令。
+        if (OpsCatalog.FILE_PUSH.equals(t.kind)) {
+            try {
+                t.fileBlob = loadBlob(t.params == null ? null : t.params.get("fileId"));
+            } catch (RuntimeException e) {
+                failTask(t, e.getMessage());
+                return null;
+            }
+        }
+        return t;
+    }
+
+    private OpsFileBlob loadBlob(String ref) {
+        if (ref == null || ref.isBlank()) {
+            throw new IllegalStateException("指令缺少文件引用（fileId），无法下发");
+        }
+        if (files == null) {
+            throw new IllegalStateException("服务端未启用操作文件存储，无法下发文件分发任务");
+        }
+        OpsFileStore.Content content = files.content(ref);
+        if (content == null || content.record() == null) {
+            throw new IllegalStateException("分发的文件内容已不存在（引用 " + ref
+                    + " 可能已被清理），请重新上传后再下发");
+        }
+        return new OpsFileBlob(content.record().name(), content.record().size(),
+                content.record().sha256(), Base64.getEncoder().encodeToString(content.data()));
+    }
+
+    /** 把一条任务直接判为失败（在领取阶段就发现无法下发时用）。 */
+    private void failTask(OpsTask t, String message) {
+        t.state = OpsState.FAILED;
+        t.message = message;
+        t.doneAt = System.currentTimeMillis();
+        t.fileBlob = null;
+        save(t);
+    }
+
+    /** 报告某个上传文件是否仍被未结束的任务引用（供 FileStore 淘汰保护使用）。 */
+    public boolean fileRefInUse(String ref) {
+        if (ref == null || ref.isBlank()) {
+            return false;
+        }
+        try {
+            List<String> rows = jdbc.queryForList(
+                    "SELECT task_json FROM ops_tasks WHERE state IN ('queued','delivered','running')",
+                    String.class);
+            for (String json : rows) {
+                try {
+                    OpsTask t = OM.readValue(json, OpsTask.class);
+                    if (t.params != null && ref.equals(t.params.get("fileId"))) {
+                        return true;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (RuntimeException e) {
+            return false;
+        }
+        return false;
     }
 
     public void applyResult(OpsResult res) {

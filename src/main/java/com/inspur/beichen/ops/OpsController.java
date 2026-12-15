@@ -122,6 +122,8 @@ public class OpsController {
         OpsService.ValidatedAction checked;
         try {
             checked = ops.validateAction(req.kind(), req.params());
+            // 文件引用无效同样属于输入错误：放在门禁前，避免把注定失败的单子推给审批人。
+            ops.resolveFile(checked.action(), checked.params());
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
@@ -196,6 +198,7 @@ public class OpsController {
         OpsService.ValidatedAction checked;
         try {
             checked = ops.validateAction(req.kind(), req.params());
+            ops.resolveFile(checked.action(), checked.params());
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }

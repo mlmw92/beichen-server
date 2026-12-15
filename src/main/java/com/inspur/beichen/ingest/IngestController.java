@@ -120,6 +120,9 @@ public class IngestController {
                 command.put("params", task.params);
                 command.put("createdAt", task.createdAt);
                 command.put("expireAt", task.expireAt);
+                if (task.fileBlob != null) {
+                    command.put("file", task.fileBlob);
+                }
                 body.put("ops", command);
             }
         }

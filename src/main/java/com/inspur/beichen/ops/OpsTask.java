@@ -1,5 +1,6 @@
 package com.inspur.beichen.ops;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.LinkedHashMap;
@@ -29,4 +30,9 @@ public class OpsTask {
     public String title;
     /** 仅用于响应展示，不写入任务存储。 */
     public Boolean readOnly;
+    /** 文件分发任务的文件元信息快照（不含内容），内容被淘汰后仍可查当时分发的是哪个文件。 */
+    public OpsFileRecord file;
+    /** 文件分发内容：仅在领取时注入下发副本，不写入任务存储。 */
+    @JsonIgnore
+    public OpsFileBlob fileBlob;
 }

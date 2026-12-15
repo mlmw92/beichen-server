@@ -1,5 +1,6 @@
 package com.inspur.beichen.ops;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -40,9 +41,54 @@ public class OpsService {
     private static final int MAX_BATCH_NODES = 200;
 
     private final OpsStore store;
+    private OpsFileStore files;
 
     public OpsService(OpsStore store) {
         this.store = store;
+    }
+
+    /** 注入文件分发内容存储，并同步给任务存储（领取 file.push 时需要注入内容）。 */
+    @Autowired(required = false)
+    public void setFileStore(OpsFileStore files) {
+        this.files = files;
+        this.store.setFileStore(files);
+    }
+
+    public boolean filesEnabled() {
+        return files != null;
+    }
+
+    /** 保存一个待分发的文件，返回引用记录；淘汰保护交给任务存储判断引用是否仍被占用。 */
+    public OpsFileRecord saveFile(String name, byte[] content, String by) {
+        if (files == null) {
+            throw new IllegalStateException("服务端未启用操作文件存储");
+        }
+        return files.save(name, content, by, store::fileRefInUse);
+    }
+
+    public List<OpsFileRecord> listFiles() {
+        return files == null ? List.of() : files.list();
+    }
+
+    /**
+     * 取动作对应的上传文件元信息。
+     *
+     * <p>文件分发要求 fileId 指向一份确实存在的内容：等下发时才发现找不到，用户看到的是
+     * “任务建好了但一直失败”。非文件分发动作返回 null。</p>
+     */
+    public OpsFileRecord resolveFile(OpsAction action, Map<String, String> params) {
+        if (action == null || !OpsCatalog.FILE_PUSH.equals(action.kind())) {
+            return null;
+        }
+        String ref = params == null ? null : params.get("fileId");
+        if (files == null) {
+            throw new IllegalArgumentException("服务端未启用操作文件存储，无法创建文件分发任务");
+        }
+        OpsFileRecord rec = files.get(ref);
+        if (rec == null) {
+            throw new IllegalArgumentException("文件引用 " + ref + " 不存在或内容已被清理，请重新上传后再下发");
+        }
+        return rec;
     }
 
     public List<OpsAction> actions() {
@@ -63,11 +109,13 @@ public class OpsService {
         ValidatedAction checked = validateAction(kind, params);
         OpsAction action = checked.action();
         Map<String, String> normalized = checked.params();
+        // 输入合法性（400 一类）先于能力协商（409 一类）判：引用号写错要立刻说。
+        OpsFileRecord fileRec = resolveFile(action, normalized);
         if (node == null || node.isBlank()) {
             throw new IllegalArgumentException("必须指定目标节点");
         }
         checkSupport(node, action);
-        return store.create(node, kind, normalized, actor, ip, reason);
+        return store.create(node, kind, normalized, actor, ip, reason, "", fileRec);
     }
 
     public BatchResult createBatch(List<String> nodes, String kind, Map<String, String> params,
@@ -83,13 +131,15 @@ public class OpsService {
             throw new IllegalArgumentException("单次批量下发最多 " + MAX_BATCH_NODES +
                     " 个节点（当前 " + targets.size() + " 个）：请按分组分批下发");
         }
+        // 文件分发：内容只需解析一次，整批共用同一份快照（内容不在任务里，只在领取时注入）。
+        OpsFileRecord fileRec = resolveFile(action, normalized);
         String batchId = store.nextBatchId();
         List<BatchItem> items = new ArrayList<>(targets.size());
         int created = 0;
         for (String node : targets) {
             try {
                 checkSupport(node, action);
-                OpsTask t = store.create(node, kind, normalized, actor, ip, reason, batchId);
+                OpsTask t = store.create(node, kind, normalized, actor, ip, reason, batchId, fileRec);
                 items.add(new BatchItem(node, t.id, t.state, true, null));
                 created++;
             } catch (UnsupportedActionException e) {
@@ -148,6 +198,17 @@ public class OpsService {
         }
         if (caps.contains(action.kind())) {
             return;
+        }
+        if (!action.readOnly()) {
+            // 提示必须指向这台机器真正要改的那一项。
+            if (OpsCatalog.FILE_PUSH.equals(action.kind())) {
+                throw new UnsupportedActionException("节点 " + node +
+                        " 未放行文件分发——需在该节点 agent.yaml 的 guards.ops.file 中把 write 设为 true，" +
+                        "并把允许写入的目录加入 dirs 清单（默认不放行；它与「重启服务」是两个独立的同意）");
+            }
+            throw new UnsupportedActionException("节点 " + node + " 未放行写操作「" + action.title() +
+                    "」——需在该节点 agent.yaml 的 guards.ops 中把 write 设为 true，" +
+                    "并把单元加入 units 清单（默认只读，写操作必须由机器自己同意）");
         }
         throw new UnsupportedActionException("节点 " + node + " 的 Agent 未声明支持动作「" +
                 action.title() + "」（已声明：" + String.join(" / ", caps) + "）");

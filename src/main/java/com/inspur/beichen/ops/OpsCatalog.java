@@ -9,8 +9,14 @@ public final class OpsCatalog {
     public static final String NODE_DIAGNOSTICS = "node.diagnostics";
     public static final String SVC_STATUS = "svc.status";
     public static final String SVC_RESTART = "svc.restart";
+    public static final String FILE_PUSH = "file.push";
 
     private static final String UNIT_PATTERN = "^[A-Za-z0-9@._-]+\\.service$";
+    /** 文件分发目标路径白名单：绝对路径，禁止 `..` 段与结尾斜杠（与 Go 版一致）。 */
+    private static final String FILE_PATH_PATTERN =
+            "^/(?:[A-Za-z0-9._-]*[A-Za-z0-9_-])(?:/(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]))*$";
+    private static final String FILE_REF_PATTERN = "^obf-[0-9]{1,9}$";
+    private static final String FILE_MODE_PATTERN = "^0[0-7]{3}$";
 
     /** 界面分组的固定顺序（与 Go 版一致，未列出的分组排最后）。 */
     private static final List<String> GROUP_ORDER = List.of("节点", "服务", "容器操作", "文件");
@@ -26,7 +32,17 @@ public final class OpsCatalog {
             new OpsAction(SVC_RESTART, "重启服务", "服务",
                     "重启某个 systemd 单元。默认不可用：需要目标机器在 agent.yaml 的 guards.ops 里显式开启写操作并列出该单元",
                     false, List.of(new OpsAction.Param("unit", "服务单元", true,
-                    UNIT_PATTERN, "nginx.service", "systemd 单元名，需以 .service 结尾，且必须在目标机器的允许清单里")))
+                    UNIT_PATTERN, "nginx.service", "systemd 单元名，需以 .service 结尾，且必须在目标机器的允许清单里"))),
+            new OpsAction(FILE_PUSH, "分发文件", "文件",
+                    "把一个已上传的文件写到目标机器的指定路径：先校验内容摘要，把原文件改名备份，再原子替换（不会留下半截文件）。默认不可用——需要目标机器在 agent.yaml 的 guards.ops.file 里显式开启并列出允许写入的目录。单文件上限 "
+                            + (OpsFileStore.MAX_BYTES >> 10) + " KiB，指令延迟约一个上报周期",
+                    false, List.of(
+                    new OpsAction.Param("path", "目标路径", true,
+                            FILE_PATH_PATTERN, "/opt/app/conf/app.conf", "必须是绝对路径，且落在目标机器允许的目录内"),
+                    new OpsAction.Param("fileId", "文件引用", true,
+                            FILE_REF_PATTERN, "obf-3", "上传文件后得到的引用号"),
+                    new OpsAction.Param("mode", "权限", false,
+                            FILE_MODE_PATTERN, "0644", "留空按 0644；含密钥等敏感内容时可指定 0600")))
     );
 
     private OpsCatalog() {

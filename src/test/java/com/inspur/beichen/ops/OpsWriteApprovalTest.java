@@ -100,7 +100,7 @@ class OpsWriteApprovalTest {
         assertEquals(200, res.getStatusCode().value());
         @SuppressWarnings("unchecked")
         List<OpsAction> actions = (List<OpsAction>) body(res).get("actions");
-        assertEquals(List.of("node.diagnostics", "svc.status", "svc.restart"),
+        assertEquals(List.of("node.diagnostics", "svc.status", "svc.restart", "file.push"),
                 actions.stream().map(OpsAction::kind).toList());
         OpsAction restart = actions.get(2);
         assertEquals("重启服务", restart.title());
