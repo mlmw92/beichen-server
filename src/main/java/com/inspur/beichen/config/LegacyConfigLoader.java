@@ -64,7 +64,9 @@ public final class LegacyConfigLoader {
                             longOr(logs.get("uploadRateBps"), 1L << 20)),
                     str(root.get("auditKeyFile")),
                     str(root.get("webDir")),
-                    intOr(root.get("offlineTimeout"), 60));
+                    intOr(root.get("offlineTimeout"), 60),
+                    strOr(root.get("agentBinDir"), "./dist"),
+                    strOr(root.get("agentScriptPath"), "./deploy/agent-install.sh"));
         }
     }
 

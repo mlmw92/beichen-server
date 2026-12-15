@@ -36,7 +36,12 @@ public class SystemController {
 
     @GetMapping("/api/v1/version")
     public Map<String, Object> version() {
-        return Map.of("version", VERSION, "name", "beichen-server");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("server", VERSION);
+        body.put("buildTime", "");
+        body.put("version", VERSION);
+        body.put("name", "beichen-server");
+        return body;
     }
 
     @GetMapping("/readyz")

@@ -36,6 +36,7 @@ import com.inspur.beichen.auth.TokenService;
 import com.inspur.beichen.log.VictoriaLogsClient;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.metrics.VmQueryClient;
+import com.inspur.beichen.node.AgentUpgradeService;
 import com.inspur.beichen.node.NodeRegistry;
 import com.inspur.beichen.ops.OpsFileStore;
 import com.inspur.beichen.ops.OpsService;
@@ -76,7 +77,8 @@ public class BeichenBeans {
             LOG.warn("agentAuth.secret 未配置，已自动生成随机密钥（重启会变，建议写入配置固定）");
         }
         return new LegacyConfig(cfg.listen(), cfg.tsdb(), cfg.database(), auth, agentAuth,
-                cfg.logVictoriaLogs(), cfg.auditKeyFile(), cfg.webDir(), cfg.offlineTimeout());
+                cfg.logVictoriaLogs(), cfg.auditKeyFile(), cfg.webDir(), cfg.offlineTimeout(),
+                cfg.agentBinDir(), cfg.agentScriptPath());
     }
 
     private static boolean isBlank(String value) {
@@ -200,8 +202,16 @@ public class BeichenBeans {
     }
 
     @Bean
-    public ApprovalExecutor approvalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
-        return new ApprovalExecutor(defense, nodes, ops);
+    public AgentUpgradeService agentUpgradeService(NodeRegistry nodes, LegacyConfig cfg) {
+        return new AgentUpgradeService(nodes, java.nio.file.Path.of(
+                cfg.agentBinDir() == null || cfg.agentBinDir().isBlank() ? "./dist" : cfg.agentBinDir()),
+                AgentUpgradeService.VERSION);
+    }
+
+    @Bean
+    public ApprovalExecutor approvalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
+                                             AgentUpgradeService agentUpgrade) {
+        return new ApprovalExecutor(defense, nodes, ops, agentUpgrade);
     }
 
     @Bean

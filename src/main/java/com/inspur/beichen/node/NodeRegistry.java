@@ -1,21 +1,39 @@
 package com.inspur.beichen.node;
 
 import com.inspur.beichen.ingest.ReportPayload;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 @Component
 public class NodeRegistry {
 
+    private static final Logger LOG = LoggerFactory.getLogger(NodeRegistry.class);
+    private static final long UPGRADE_TIMEOUT_MS = 10 * 60_000L;
+
+    private record UpgradeTask(String targetSha, String targetVersion, long createdAt, int retries) {
+    }
+
     private final NodeStore store;
+    private final LongSupplier clock;
     private final Map<String, Node> nodes = new ConcurrentHashMap<>();
     private final Map<String, ReportPayload> lastPayloads = new ConcurrentHashMap<>();
     private final Set<String> dirtyHeartbeats = ConcurrentHashMap.newKeySet();
+    private final Map<String, UpgradeTask> upgradeQueue = new ConcurrentHashMap<>();
 
+    @Autowired
     public NodeRegistry(NodeStore store) {
+        this(store, System::currentTimeMillis);
+    }
+
+    public NodeRegistry(NodeStore store, LongSupplier clock) {
         this.store = store;
+        this.clock = clock == null ? System::currentTimeMillis : clock;
         for (Node n : store.loadAll()) {
             nodes.put(n.hostname, n);
         }
@@ -101,7 +119,42 @@ public class NodeRegistry {
         nodes.remove(hostname);
         lastPayloads.remove(hostname);
         dirtyHeartbeats.remove(hostname);
+        upgradeQueue.remove(hostname);
         store.delete(hostname);
+    }
+
+    /**
+     * 标记节点待升级：Agent 上报的二进制 SHA256 与目标一致前持续下发 upgrade 指令。
+     * 队列仅在内存中保存，与 Go 版一致（重启后需重新点击升级）。
+     */
+    public synchronized void requestUpgrade(String hostname, String targetSha, String targetVersion) {
+        upgradeQueue.put(hostname, new UpgradeTask(targetSha, targetVersion, clock.getAsLong(), 0));
+    }
+
+    /**
+     * 检查节点是否需要升级指令：超时放弃、SHA 匹配视为成功，其余累加次数并返回 true。
+     */
+    public synchronized boolean consumeUpgrade(String hostname, String agentVersion, String agentSha) {
+        UpgradeTask task = upgradeQueue.get(hostname);
+        if (task == null) {
+            return false;
+        }
+        if (clock.getAsLong() - task.createdAt() > UPGRADE_TIMEOUT_MS) {
+            LOG.warn("升级任务超时，移除: node={}, targetVersion={}, agentVersion={}",
+                    hostname, task.targetVersion(), agentVersion);
+            upgradeQueue.remove(hostname);
+            return false;
+        }
+        if (task.targetSha() != null && !task.targetSha().isEmpty()
+                && task.targetSha().equals(agentSha)) {
+            LOG.info("agent 升级成功: node={}, version={}, targetSHA={}",
+                    hostname, agentVersion, task.targetSha());
+            upgradeQueue.remove(hostname);
+            return false;
+        }
+        upgradeQueue.put(hostname, new UpgradeTask(task.targetSha(), task.targetVersion(),
+                task.createdAt(), task.retries() + 1));
+        return true;
     }
 
     /** 将超过阈值未上报的在线节点标记为 offline；状态变化在下一轮心跳落库。 */

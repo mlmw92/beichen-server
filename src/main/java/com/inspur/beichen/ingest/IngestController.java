@@ -126,6 +126,10 @@ public class IngestController {
                 body.put("ops", command);
             }
         }
+        // 若节点仍在升级队列且 Agent 二进制 SHA256 未达标，持续下发 upgrade 指令。
+        if (nodes.consumeUpgrade(payload.node, payload.version, payload.binSHA256)) {
+            body.put("command", "upgrade");
+        }
         return ResponseEntity.ok(body);
     }
 

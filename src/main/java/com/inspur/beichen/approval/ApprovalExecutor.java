@@ -1,5 +1,6 @@
 package com.inspur.beichen.approval;
 
+import com.inspur.beichen.node.AgentUpgradeService;
 import com.inspur.beichen.node.Node;
 import com.inspur.beichen.node.NodeRegistry;
 import com.inspur.beichen.ops.OpsService;
@@ -21,11 +22,18 @@ public class ApprovalExecutor {
     private final DefenseStore defense;
     private final NodeRegistry nodes;
     private final OpsService ops;
+    private final AgentUpgradeService agentUpgrade;
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
+        this(defense, nodes, ops, null);
+    }
+
+    public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
+                            AgentUpgradeService agentUpgrade) {
         this.defense = defense;
         this.nodes = nodes;
         this.ops = ops;
+        this.agentUpgrade = agentUpgrade;
     }
 
     public String execute(ApprovalRequest req) {
@@ -35,8 +43,42 @@ public class ApprovalExecutor {
         return switch (req.kind == null ? "" : req.kind) {
             case ApprovalConfig.ENTRY_DEFENSE -> executeDefense(req);
             case ApprovalConfig.ENTRY_OPS_WRITE -> executeOps(req);
+            case ApprovalConfig.ENTRY_AGENT_UPGRADE -> executeAgentUpgrade(req);
             default -> throw new IllegalStateException("审批入口尚未启用: " + req.kind);
         };
+    }
+
+    /**
+     * 执行已批准的 Agent 升级：执行时重新解析 CDN 中的二进制摘要，
+     * 避免审批期间 Server 升级后仍用申请时的旧摘要把节点升到已不存在的版本。
+     */
+    private String executeAgentUpgrade(ApprovalRequest req) {
+        if (agentUpgrade == null) {
+            throw new IllegalStateException("升级功能未启用");
+        }
+        List<String> targets = req.targets();
+        if (targets.isEmpty()) {
+            throw new IllegalStateException("审批单缺少目标节点");
+        }
+        int queued = 0;
+        for (String name : targets) {
+            Node nd = nodes == null ? null : nodes.get(name).orElse(null);
+            if (nd == null) {
+                continue;
+            }
+            String targetSha;
+            try {
+                targetSha = agentUpgrade.targetSha(nd);
+            } catch (RuntimeException e) {
+                continue;
+            }
+            agentUpgrade.queueUpgrade(name, targetSha);
+            queued++;
+        }
+        if (queued == 0) {
+            throw new IllegalStateException("没有任何节点被标记升级（节点不存在或 CDN 缺少对应架构的二进制）");
+        }
+        return "agent-upgrade:" + queued;
     }
 
     private String executeDefense(ApprovalRequest req) {

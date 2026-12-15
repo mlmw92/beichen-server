@@ -112,4 +112,26 @@ class IngestControllerTest {
                         .content("{\"node\":\"h1\",\"metrics\":[]}"))
                 .andExpect(status().isUnauthorized());
     }
+
+    @Test
+    void reportResponseCarriesUpgradeCommandUntilAgentShaMatches() throws Exception {
+        nodes.requestUpgrade("up-host", "target-sha", "v2");
+        String oldReport = "{\"node\":\"up-host\",\"arch\":\"amd64\",\"version\":\"v1\","
+                + "\"binSHA256\":\"old-sha\",\"metrics\":[]}";
+        mvc.perform(post("/api/v1/report")
+                        .header("X-Agent-Secret", "agent-secret")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(oldReport))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.command").value("upgrade"));
+
+        String newReport = "{\"node\":\"up-host\",\"arch\":\"amd64\",\"version\":\"v2\","
+                + "\"binSHA256\":\"target-sha\",\"metrics\":[]}";
+        mvc.perform(post("/api/v1/report")
+                        .header("X-Agent-Secret", "agent-secret")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(newReport))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.command").doesNotExist());
+    }
 }
