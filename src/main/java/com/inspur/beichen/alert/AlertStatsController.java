@@ -22,17 +22,26 @@ import java.util.Map;
 @RestController
 public class AlertStatsController {
 
+    /** 统计近 24 小时事件时最多读取的最近事件条数。 */
     private static final int RECENT_LIMIT = 200;
+    /** 近 24 小时窗口的毫秒数。 */
     private static final long DAY_MS = 24 * 3600_000L;
 
     private final AlertEventStore events;
     private final NodeRegistry nodes;
 
+    /** 创建 AlertStatsController 实例，接收AlertEventStore、NodeRegistry。 */
     public AlertStatsController(AlertEventStore events, NodeRegistry nodes) {
         this.events = events;
         this.nodes = nodes;
     }
 
+    /**
+     * 返回告警统计看板数据：活跃数、抑制数、24 小时总量、级别/状态分布与 Top 10 规则。
+     *
+     * @param principal 当前登录身份，用于按节点分组过滤可见事件
+     * @return 统计结果 Map
+     */
     @GetMapping("/api/v1/alerts/stats")
     @RequirePermission("alerts:read")
     public ResponseEntity<?> stats(
@@ -97,6 +106,7 @@ public class AlertStatsController {
         return ResponseEntity.ok(body);
     }
 
+    /** 判断节点是否在当前用户资源范围内；全局身份或未登录视为可见。 */
     private boolean visible(AuthPrincipal principal, String node) {
         if (principal == null || principal.isGlobal()) {
             return true;
@@ -107,9 +117,13 @@ public class AlertStatsController {
 
     /** 统计用的规则汇总项；字段名与 Go 版一致（ruleId/name/total/firing）。 */
     public static class RuleStat {
+        /** 规则 ID。 */
         private final String ruleId;
+        /** 规则名称。 */
         private final String name;
+        /** 近 24 小时触发总次数。 */
         private int total;
+        /** 近 24 小时中仍处于 firing 的次数。 */
         private int firing;
 
         RuleStat(String ruleId, String name) {
@@ -117,18 +131,22 @@ public class AlertStatsController {
             this.name = name;
         }
 
+        /** 返回规则 ID。 */
         public String getRuleId() {
             return ruleId;
         }
 
+        /** 返回规则名称。 */
         public String getName() {
             return name;
         }
 
+        /** 返回近 24 小时触发总次数。 */
         public int getTotal() {
             return total;
         }
 
+        /** 返回近 24 小时中仍处于 firing 的次数。 */
         public int getFiring() {
             return firing;
         }

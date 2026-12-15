@@ -9,22 +9,34 @@ import java.util.Objects;
 /** 节点受控 fail2ban 防护状态。 */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class DefenseStatus {
+    /** 节点名。 */
     public String node = "";
+    /** Agent 是否支持防护指令。 */
     public boolean supported;
+    /** fail2ban 是否已安装。 */
     public boolean installed;
+    /** 防护服务是否运行中。 */
     public boolean running;
+    /** 是否使用平台托管 jail。 */
     public boolean managedJail;
+    /** jail 列表。 */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public List<String> jails;
+    /** 当前封禁 IP 列表。 */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public List<String> bannedIps;
+    /** 防火墙联动动作。 */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public String firewallAction;
+    /** 防火墙是否校验通过。 */
     public boolean firewallVerified;
+    /** 状态说明。 */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     public String message;
+    /** 更新时间。 */
     public long updatedAt;
 
+    /** 深拷贝状态。 */
     public DefenseStatus copy() {
         DefenseStatus c = new DefenseStatus();
         c.node = node;

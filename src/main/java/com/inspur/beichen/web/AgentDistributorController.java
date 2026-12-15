@@ -35,13 +35,19 @@ import java.util.Map;
 @RestController
 public class AgentDistributorController {
 
+    /** 安装脚本响应的内容类型。 */
     private static final MediaType SHELL_SCRIPT = MediaType.parseMediaType("text/x-shellscript");
 
+    /** Agent 二进制所在目录（规范化绝对路径，用于限制文件读取范围）。 */
     private final Path binDir;
+    /** Agent 安装脚本路径；指向目录时自动补 agent-install.sh。 */
     private final Path scriptPath;
+    /** 是否要求下载二进制时携带 X-Agent-Secret。 */
     private final boolean agentAuthEnabled;
+    /** 校验下载请求与签名摘要所用的 Agent 共享密钥。 */
     private final String agentSecret;
 
+    /** 从配置读取 binDir、脚本路径与 Agent 认证参数，缺省值分别为 ./dist 与 ./deploy/agent-install.sh。 */
     public AgentDistributorController(LegacyConfig cfg) {
         String bin = cfg == null || cfg.agentBinDir() == null || cfg.agentBinDir().isBlank()
                 ? "./dist" : cfg.agentBinDir().trim();
@@ -54,6 +60,7 @@ public class AgentDistributorController {
         this.agentSecret = auth == null || auth.secret() == null ? "" : auth.secret();
     }
 
+    /** 公开提供安装脚本；文件不存在返回 404。 */
     @GetMapping("/install/agent-install.sh")
     public ResponseEntity<?> installScript() {
         Path path = scriptPath;
@@ -66,6 +73,13 @@ public class AgentDistributorController {
         return fileResponse(path, SHELL_SCRIPT);
     }
 
+    /**
+     * 下载 Agent 二进制或 .sha256 摘要。
+     *
+     * <p>先对路径做 URL 解码与穿越校验，再按架构/历史布局在 binDir 下查找候选文件，
+     * 并确认规范化后的路径仍在 binDir 内。二进制下载需要 X-Agent-Secret（启用认证时），
+     * .sha256 始终放行并附带 HMAC 签名。</p>
+     */
     @GetMapping("/bin/**")
     public ResponseEntity<?> bin(HttpServletRequest request) {
         String uri = request.getRequestURI();
@@ -78,6 +92,7 @@ public class AgentDistributorController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(403).body("forbidden");
         }
+        // 拒绝绝对路径、目录穿越、反斜杠与 NUL 字节
         if (decoded.isEmpty() || decoded.startsWith("/") || decoded.contains("..")
                 || decoded.contains("\\") || decoded.indexOf('\0') >= 0) {
             return ResponseEntity.status(403).body("forbidden");
@@ -95,6 +110,7 @@ public class AgentDistributorController {
                 arch = seg;
             }
         }
+        // 按优先级尝试：带架构的 agent 文件、agent/linux/<name>、agent/<name>、<name>、linux/<name>
         List<Path> candidates = new ArrayList<>();
         if (!arch.isEmpty()) {
             candidates.add(binDir.resolve("agent").resolve("linux").resolve(arch).resolve("agent"));
@@ -128,6 +144,7 @@ public class AgentDistributorController {
         return fileResponse(target, MediaType.APPLICATION_OCTET_STREAM);
     }
 
+    /** 校验请求头 X-Agent-Secret；认证关闭时直接放行，比较使用常量时间避免时序泄露。 */
     private boolean authorized(HttpServletRequest request) {
         if (!agentAuthEnabled) {
             return true;
@@ -140,6 +157,10 @@ public class AgentDistributorController {
                 agentSecret.getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * 返回文件的 SHA-256 摘要；启用 Agent 认证时额外用 agentSecret 对摘要做 HMAC-SHA256 签名，
+     * 响应禁止缓存，避免摘要与文件版本错配。
+     */
     private ResponseEntity<?> checksumResponse(Path target) {
         String checksum;
         try {
@@ -165,6 +186,7 @@ public class AgentDistributorController {
                 .body(body);
     }
 
+    /** 以流式资源返回文件，附带内容类型、长度与最后修改时间；读取元数据失败返回 404。 */
     private static ResponseEntity<?> fileResponse(Path path, MediaType type) {
         try {
             Resource resource = new FileSystemResource(path);

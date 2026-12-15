@@ -15,6 +15,7 @@ import java.util.Map;
  */
 public class SecurityEventQueue {
 
+    /** 节点 -> 待处理安全事件列表。 */
     private final Map<String, List<ReportPayload.SecurityEvent>> byNode = new LinkedHashMap<>();
 
     /** 入队；节点或事件 ID 为空的事件丢弃，同节点同 ID 只保留一条。 */

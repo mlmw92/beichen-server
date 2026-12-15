@@ -23,22 +23,29 @@ import java.util.Map;
  */
 public class InhibitStore {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(InhibitStore.class);
 
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "alert_inhibit";
 
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** YAML 序列化器。 */
     private final YAMLMapper yaml = YAMLMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
             .build();
+    /** 当前规则列表。 */
     private volatile List<InhibitRule> rules = List.of();
 
+    /** 创建 InhibitStore 实例，接收ConfigDocumentStore。 */
     public InhibitStore(ConfigDocumentStore documents) {
         this.persister = new ConfigDocumentPersister(documents, NAMESPACE, null, "yaml");
         load();
     }
 
+    /** 加载抑制规则（失败时按空规则处理）。 */
     private void load() {
         byte[] data;
         try {
@@ -73,6 +80,7 @@ public class InhibitStore {
         return out;
     }
 
+    /** 将 JSON 节点解析为 MatchSet（非对象返回空条件）。 */
     private static MatchSet asMatchSet(JsonNode node) {
         if (node == null || !node.isObject()) {
             return new MatchSet(Map.of(), Map.of());
@@ -81,6 +89,7 @@ public class InhibitStore {
                 asStringMap(node.get("matchRegex")));
     }
 
+    /** 将 JSON 对象解析为字符串映射。 */
     private static Map<String, String> asStringMap(JsonNode node) {
         Map<String, String> out = new LinkedHashMap<>();
         if (node == null || !node.isObject()) {
@@ -90,6 +99,7 @@ public class InhibitStore {
         return out;
     }
 
+    /** 将 JSON 数组解析为字符串列表。 */
     private static List<String> asStringList(JsonNode node) {
         List<String> out = new ArrayList<>();
         if (node == null || !node.isArray()) {
@@ -99,10 +109,12 @@ public class InhibitStore {
         return out;
     }
 
+    /** 返回当前规则列表。 */
     public List<InhibitRule> list() {
         return rules;
     }
 
+    /** 全量保存规则并立即生效。 */
     public synchronized void save(List<InhibitRule> incoming) {
         List<InhibitRule> next = incoming == null ? List.of() : List.copyOf(incoming);
         try {
@@ -122,6 +134,7 @@ public class InhibitStore {
         }
     }
 
+    /** 将 MatchSet 转为 YAML 友好 Map。 */
     private static Map<String, Object> asMap(MatchSet set) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("match", set.match());

@@ -8,8 +8,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
+/** 读取 server.yaml 并转换为 LegacyConfig；缺省项回退到与英招 Go 版一致的默认值。 */
 public final class LegacyConfigLoader {
 
+    /**
+     * 加载配置文件；database.dsn 与 tsdb.addr 为必填，缺失时抛出 IllegalStateException。
+     */
     public LegacyConfig load(Path path) throws IOException {
         try (InputStream in = Files.newInputStream(path)) {
             Map<String, Object> root = new Yaml().load(in);
@@ -81,28 +85,34 @@ public final class LegacyConfigLoader {
         }
     }
 
+    /** 读取 long 配置；类型不是 Number 时返回 fallback。 */
     private static long longOr(Object value, long fallback) {
         return value instanceof Number n ? n.longValue() : fallback;
     }
 
+    /** 把 YAML 节点安全转换为 Map；非 Map 或缺失时返回空 Map。 */
     @SuppressWarnings("unchecked")
     private static Map<String, Object> map(Object value) {
         return value instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
     }
 
+    /** 把 YAML 值转为字符串；null 转为空串。 */
     private static String str(Object value) {
         return value == null ? "" : String.valueOf(value);
     }
 
+    /** 读取字符串配置；缺失或空白时返回 fallback。 */
     private static String strOr(Object value, String fallback) {
         String s = str(value);
         return s.isBlank() ? fallback : s;
     }
 
+    /** 读取 int 配置；类型不是 Number 时返回 fallback。 */
     private static int intOr(Object value, int fallback) {
         return value instanceof Number n ? n.intValue() : fallback;
     }
 
+    /** 读取布尔配置；仅显式 true 时为 true，其余为 false。 */
     private static boolean bool(Object value) {
         return value instanceof Boolean b && b;
     }

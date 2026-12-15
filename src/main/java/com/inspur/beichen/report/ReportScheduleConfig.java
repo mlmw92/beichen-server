@@ -6,6 +6,7 @@ import java.util.List;
 
 /** 报告调度配置（同一份文档里同时保存运行状态，跨重启保留）。 */
 public class ReportScheduleConfig {
+    /** 是否启用周期报告。 */
     public boolean enabled;
     /** 报告类型：daily | weekly | monthly。 */
     public String type = "";
@@ -19,8 +20,11 @@ public class ReportScheduleConfig {
     public List<String> sections;
 
     // ---- 运行状态（由调度器维护） ----
+    /** 上次运行时间戳（毫秒）。 */
     public long lastRunAt;
+    /** 上次生成的报告 ID。 */
     public String lastReportId = "";
+    /** 上次运行错误信息。 */
     public String lastError = "";
 
     /** 校正非法取值而不是报错拒绝：未知类型回落到 weekly，间隔夹到 1..720。 */

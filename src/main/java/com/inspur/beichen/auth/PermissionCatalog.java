@@ -17,9 +17,11 @@ public final class PermissionCatalog {
     public static final String ROLE_READ_ONLY = "只读用户";
     public static final String ROLE_AUDITOR = "审计用户";
 
+    /** 工具类不允许实例化。 */
     private PermissionCatalog() {
     }
 
+    /** 返回全部权限点 key（去重并保持目录顺序）。 */
     public static List<String> allKeys() {
         Set<String> keys = new LinkedHashSet<>();
         for (Domain group : catalog()) {
@@ -30,9 +32,21 @@ public final class PermissionCatalog {
         return new ArrayList<>(keys);
     }
 
+    /**
+     * 单个权限点。
+     *
+     * @param key         权限点标识（如 nodes:read）
+     * @param description 中文说明
+     */
     public record Item(String key, String description) {
     }
 
+    /**
+     * 权限业务域分组。
+     *
+     * @param domain 域名（中文）
+     * @param items  该域下的权限点
+     */
     public record Domain(String domain, List<Item> items) {
     }
 
@@ -74,6 +88,7 @@ public final class PermissionCatalog {
         );
     }
 
+    /** 由成对的 (key, description) 构造一个权限域。 */
     private static Domain domain(String name, String... pairs) {
         List<Item> items = new ArrayList<>();
         for (int i = 0; i < pairs.length; i += 2) {
@@ -82,6 +97,7 @@ public final class PermissionCatalog {
         return new Domain(name, items);
     }
 
+    /** 返回内置角色列表：超级管理员、运维、告警、安全、只读与审计用户。 */
     public static List<Role> builtinRoles() {
         List<Role> out = new ArrayList<>();
         out.add(role(ROLE_SUPER_ADMIN, "全部权限，可管理用户、角色、系统配置与审计", allKeys(), Scope.GLOBAL));
@@ -109,6 +125,7 @@ public final class PermissionCatalog {
         return out;
     }
 
+    /** 构造内置角色对象。 */
     private static Role role(String name, String description, List<String> permissions, String scopeMode) {
         Role r = new Role();
         r.name = name;

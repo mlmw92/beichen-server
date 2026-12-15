@@ -41,25 +41,53 @@ import java.util.Map;
  */
 final class K8sHttpClient {
 
+    /** 响应体上限（32 MiB）。 */
     static final int MAX_RESP_BYTES = 32 << 20;
+    /** 单次请求超时。 */
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
+    /** 连接超时。 */
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    /** JSON 解析器。 */
     private static final ObjectMapper OM = new ObjectMapper();
 
+    /**
+     * 从 kubeconfig 提取的连接参数。
+     *
+     * @param server   apiserver 地址
+     * @param caData   CA 证书字节
+     * @param token    鉴权 token
+     * @param certData 客户端证书字节
+     * @param keyData  客户端私钥字节
+     */
     record KubeconfigData(String server, byte[] caData, String token, byte[] certData, byte[] keyData) {
     }
 
+    /**
+     * 建立好的 apiserver 连接。
+     *
+     * @param server apiserver 地址
+     * @param token  鉴权 token
+     * @param client HTTP 客户端
+     */
     record Conn(String server, String token, HttpClient client) {
     }
 
+    /**
+     * 纯文本响应结果。
+     *
+     * @param text     文本内容
+     * @param overflow 是否因超过上限被截断
+     */
     record TextResult(String text, boolean overflow) {
     }
 
+    /** 工具类，禁止实例化。 */
     private K8sHttpClient() {
     }
 
     // ---- kubeconfig ----
 
+    /** 解析 kubeconfig YAML，按 current-context 解析出 server、CA、token 与客户端证书。 */
     @SuppressWarnings("unchecked")
     static KubeconfigData parseKubeconfig(byte[] raw) {
         Object loaded;
@@ -114,6 +142,7 @@ final class K8sHttpClient {
 
     // ---- 连接 ----
 
+    /** 根据集群配置构建连接：kubeconfig 优先、显式字段兜底，并按配置设置 TLS。 */
     static Conn buildConn(K8sLiveConfig.Cluster c) {
         boolean insecure = c.insecureTLS();
         String server = trimRight(trim(c.apiServer()), "/");
@@ -195,21 +224,26 @@ final class K8sHttpClient {
         return new Conn(server, token, builder.build());
     }
 
+    /** insecureTLS 模式下跳过证书校验的 TrustManager。 */
     private static final X509TrustManager TRUST_ALL = new X509TrustManager() {
+        /** 跳过客户端证书校验（insecureTLS 模式）。 */
         @Override
         public void checkClientTrusted(X509Certificate[] chain, String authType) {
         }
 
+        /** 跳过服务端证书校验（insecureTLS 模式）。 */
         @Override
         public void checkServerTrusted(X509Certificate[] chain, String authType) {
         }
 
+        /** 不提供任何受信任 CA。 */
         @Override
         public X509Certificate[] getAcceptedIssuers() {
             return new X509Certificate[0];
         }
     };
 
+    /** 由 CA PEM 构建信任管理器（空证书返回 null）。 */
     private static TrustManager[] trustManagers(byte[] caPem) throws Exception {
         Collection<? extends Certificate> certs = CertificateFactory.getInstance("X.509")
                 .generateCertificates(new ByteArrayInputStream(caPem));
@@ -227,6 +261,7 @@ final class K8sHttpClient {
         return tmf.getTrustManagers();
     }
 
+    /** 由客户端证书与私钥构建 KeyManager（PKCS12 临时密钥库）。 */
     private static javax.net.ssl.KeyManager[] keyManagers(byte[] certPem, byte[] keyPem) {
         try {
             Collection<? extends Certificate> certs = CertificateFactory.getInstance("X.509")
@@ -249,6 +284,7 @@ final class K8sHttpClient {
         }
     }
 
+    /** 解析 PKCS8 或 PKCS1 RSA PEM 私钥。 */
     private static PrivateKey parsePrivateKey(byte[] pem) throws Exception {
         String text = new String(pem, StandardCharsets.UTF_8);
         String dash = String.valueOf((char) 45).repeat(5);
@@ -290,6 +326,7 @@ final class K8sHttpClient {
         throw new K8sProxyException("不支持的私钥格式（支持 PKCS8 与 PKCS1 RSA）");
     }
 
+    /** 提取 PEM 块内容并 Base64 解码为 DER 字节。 */
     private static byte[] pemBody(String text, String begin, String end) {
         int start = text.indexOf(begin);
         int finish = text.indexOf(end);
@@ -302,13 +339,16 @@ final class K8sHttpClient {
 
     /** 极简 DER 读取器，仅用于 PKCS1 RSA 私钥。 */
     private static final class DerReader {
+        /** DER 字节。 */
         private final byte[] data;
+        /** 当前读取位置。 */
         private int pos;
 
         DerReader(byte[] data) {
             this.data = data;
         }
 
+        /** 读取一个 SEQUENCE 的内容字节。 */
         byte[] readSequence() {
             expect(0x30);
             int len = readLength();
@@ -318,6 +358,7 @@ final class K8sHttpClient {
             return out;
         }
 
+        /** 读取一个 INTEGER 并转 BigInteger。 */
         BigInteger readInteger() {
             expect(0x02);
             int len = readLength();
@@ -327,6 +368,7 @@ final class K8sHttpClient {
             return new BigInteger(out);
         }
 
+        /** 校验下一个字节为期望的 DER 标签。 */
         private void expect(int tag) {
             if (pos >= data.length || (data[pos] & 0xff) != tag) {
                 throw new K8sProxyException("私钥 DER 结构不合法");
@@ -334,6 +376,7 @@ final class K8sHttpClient {
             pos++;
         }
 
+        /** 读取 DER 长度字段（短格式与长格式）。 */
         private int readLength() {
             int first = data[pos++] & 0xff;
             if (first < 0x80) {
@@ -350,6 +393,7 @@ final class K8sHttpClient {
 
     // ---- 请求 ----
 
+    /** 发送 GET 请求并解析 JSON 响应。 */
     static JsonNode getJSON(Conn conn, String path) {
         HttpRequest req = request(conn, path)
                 .header("Accept", "application/json")
@@ -366,6 +410,7 @@ final class K8sHttpClient {
         }
     }
 
+    /** 发送 GET 请求并按 maxBytes 上限流式读取纯文本（如 Pod 日志）。 */
     static TextResult getText(Conn conn, String path, int maxBytes) {
         HttpRequest req = request(conn, path)
                 // /log 子资源返回纯文本，但内容协商只认 json/yaml/protobuf；text/plain 会 406
@@ -397,6 +442,7 @@ final class K8sHttpClient {
         }
     }
 
+    /** 发送带 JSON 请求体的写请求（无响应体解析）。 */
     static void doJSON(Conn conn, String method, String path, String contentType, Object body) {
         byte[] raw = new byte[0];
         if (body != null) {
@@ -420,6 +466,7 @@ final class K8sHttpClient {
         }
     }
 
+    /** 构造带鉴权头与超时的请求构建器。 */
     private static HttpRequest.Builder request(Conn conn, String path) {
         URI uri;
         try {
@@ -434,9 +481,16 @@ final class K8sHttpClient {
         return b;
     }
 
+    /**
+     * 原始文本响应。
+     *
+     * @param status HTTP 状态码
+     * @param body   响应体文本
+     */
     private record RawResponse(int status, String body) {
     }
 
+    /** 发送请求并读取响应体（上限 MAX_RESP_BYTES）。 */
     private static RawResponse send(Conn conn, HttpRequest req) {
         try {
             HttpResponse<InputStream> resp = conn.client.send(req, HttpResponse.BodyHandlers.ofInputStream());
@@ -452,6 +506,7 @@ final class K8sHttpClient {
         }
     }
 
+    /** 从输入流读取最多 limit 字节。 */
     private static byte[] readLimited(InputStream in, int limit) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
@@ -467,10 +522,12 @@ final class K8sHttpClient {
         return out.toByteArray();
     }
 
+    /** 构造 apiserver 非 2xx 错误信息。 */
     private static String apiServerError(int status, String body) {
         return "apiserver 返回 " + status + ": " + (body == null ? "" : body.trim());
     }
 
+    /** 将 YAML 列表中的映射元素提取为 Map 列表。 */
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> mapList(Object value) {
         if (!(value instanceof List<?> list)) {
@@ -485,14 +542,17 @@ final class K8sHttpClient {
         return out;
     }
 
+    /** null 安全字符串转换。 */
     private static String str(Object value) {
         return value == null ? "" : String.valueOf(value);
     }
 
+    /** null 安全去空白。 */
     private static String trim(String value) {
         return value == null ? "" : value.trim();
     }
 
+    /** 去除末尾重复后缀。 */
     private static String trimRight(String value, String suffix) {
         String out = value;
         while (out.endsWith(suffix)) {
@@ -501,6 +561,7 @@ final class K8sHttpClient {
         return out;
     }
 
+    /** Base64 解码（空值或非法输入返回空字节）。 */
     private static byte[] decodeBase64(String value) {
         if (value == null || value.isEmpty()) {
             return new byte[0];

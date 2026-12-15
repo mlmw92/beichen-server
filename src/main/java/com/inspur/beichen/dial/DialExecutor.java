@@ -46,21 +46,27 @@ public class DialExecutor {
         long probeMillis(String host, long timeoutMillis) throws Exception;
     }
 
+    /** 默认主机名校验器。 */
     private static final HostnameVerifier HOSTNAME_VERIFIER =
             HttpsURLConnection.getDefaultHostnameVerifier();
 
+    /** ICMP 探测器。 */
     private final IcmpProbe icmpProbe;
+    /** HTTP 客户端（允许已过期证书）。 */
     private final HttpClient httpClient;
 
+    /** 创建默认 DialExecutor 实例。 */
     public DialExecutor() {
         this(DialExecutor::probeIcmp);
     }
 
+    /** 创建 DialExecutor 实例，接收IcmpProbe。 */
     public DialExecutor(IcmpProbe icmpProbe) {
         this.icmpProbe = icmpProbe == null ? DialExecutor::probeIcmp : icmpProbe;
         this.httpClient = buildHttpClient();
     }
 
+    /** 按任务类型分发探测；未知类型返回失败结果。 */
     public DialResult run(DialTask task) {
         String type = task.type() == null ? "" : task.type();
         return switch (type) {
@@ -71,6 +77,7 @@ public class DialExecutor {
         };
     }
 
+    /** HTTP/HTTPS 探测：2xx/3xx 视为成功；HTTPS 额外校验证书主机名与到期时间。 */
     private DialResult dialHttp(DialTask task) {
         int timeoutSeconds = task.timeout() <= 0 ? 10 : task.timeout();
         String scheme = task.type() == null || task.type().isEmpty() ? "http" : task.type();
@@ -146,6 +153,7 @@ public class DialExecutor {
         }
     }
 
+    /** TCP 探测：解析 host:port 并建立连接测延迟。 */
     private DialResult dialTcp(DialTask task) {
         int timeoutSeconds = task.timeout() <= 0 ? 5 : task.timeout();
         String target = task.target();
@@ -175,6 +183,7 @@ public class DialExecutor {
         }
     }
 
+    /** ICMP 探测：调用注入的探测器并计算延迟。 */
     private DialResult dialIcmp(DialTask task) {
         int timeoutSeconds = task.timeout() <= 0 ? 5 : task.timeout();
         long timeoutMillis = timeoutSeconds * 1000L;
@@ -192,6 +201,7 @@ public class DialExecutor {
         }
     }
 
+    /** 默认 ICMP 探测实现（基于 InetAddress.isReachable）。 */
     private static long probeIcmp(String host, long timeoutMillis) throws Exception {
         InetAddress address;
         try {
@@ -210,6 +220,7 @@ public class DialExecutor {
         return (System.nanoTime() - start) / 1_000_000L;
     }
 
+    /** 构建允许已过期证书、不跟随重定向的 HTTP 客户端。 */
     private static HttpClient buildHttpClient() {
         try {
             SSLContext context = sslContextAllowingExpiredCerts();
@@ -243,12 +254,14 @@ public class DialExecutor {
         }
         X509TrustManager finalBase = base;
         X509TrustManager lenient = new X509TrustManager() {
+            /** 不支持客户端证书校验，直接抛出异常。 */
             @Override
             public void checkClientTrusted(X509Certificate[] chain, String authType)
                     throws CertificateException {
                 throw new CertificateException("客户端证书校验不支持");
             }
 
+            /** 校验服务端证书：仅在叶证书已过期时放行，其余错误继续上抛。 */
             @Override
             public void checkServerTrusted(X509Certificate[] chain, String authType)
                     throws CertificateException {
@@ -264,6 +277,7 @@ public class DialExecutor {
                 }
             }
 
+            /** 沿用系统默认信任管理器的受信任 CA 列表。 */
             @Override
             public X509Certificate[] getAcceptedIssuers() {
                 return finalBase.getAcceptedIssuers();
@@ -274,6 +288,7 @@ public class DialExecutor {
         return context;
     }
 
+    /** 判断校验失败是否仅由叶证书已过期引起（链上其他证书仍在有效期内）。 */
     private static boolean isExpiredOnly(X509Certificate[] chain, CertificateException error) {
         boolean expiredCause = false;
         Throwable cur = error;
@@ -307,11 +322,13 @@ public class DialExecutor {
         return true;
     }
 
+    /** 提取异常可读信息。 */
     private static String errorMessage(Throwable e) {
         String message = e.getMessage();
         return message == null || message.isBlank() ? e.toString() : message;
     }
 
+    /** HTTP 状态码转标准原因短语。 */
     private static String httpStatusText(int status) {
         return switch (status) {
             case 400 -> "Bad Request";
@@ -360,6 +377,7 @@ public class DialExecutor {
         return out;
     }
 
+    /** 构造拨测指标（node 为空，标签复制）。 */
     private static Metric metric(String name, Map<String, String> labels, double value, long now) {
         Metric m = new Metric();
         m.node = "";

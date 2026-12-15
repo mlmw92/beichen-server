@@ -20,13 +20,16 @@ import java.nio.file.Path;
 @Configuration
 public class WebUiConfig implements WebMvcConfigurer {
 
+    /** 前端构建产物目录（可为空，表示不托管前端）。 */
     private final String webDir;
 
+    /** 从配置读取 webDir；配置缺失时视为未配置。 */
     public WebUiConfig(ObjectProvider<LegacyConfig> cfg) {
         LegacyConfig config = cfg.getIfAvailable();
         this.webDir = config == null || config.webDir() == null ? "" : config.webDir().trim();
     }
 
+    /** 当 webDir 存在时把 /** 映射到该目录，并挂载支持 SPA 回退的资源解析器。 */
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         String location = uiLocation();
@@ -37,6 +40,7 @@ public class WebUiConfig implements WebMvcConfigurer {
                 .addResourceLocations(location)
                 .resourceChain(true)
                 .addResolver(new PathResourceResolver() {
+                    /** 资源不存在时尝试 SPA 回退到 index.html。 */
                     @Override
                     protected Resource getResource(String resourcePath, Resource location) throws java.io.IOException {
                         return resolve(location, resourcePath);

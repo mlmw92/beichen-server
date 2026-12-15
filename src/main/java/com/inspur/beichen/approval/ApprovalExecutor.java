@@ -25,34 +25,45 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public class ApprovalExecutor {
 
+    /** 防护指令存储。 */
     private final DefenseStore defense;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** 运维任务服务。 */
     private final OpsService ops;
+    /** Agent 升级服务。 */
     private final AgentUpgradeService agentUpgrade;
+    /** Docker 管理面服务。 */
     private final DockerService docker;
+    /** K8s 直连服务。 */
     private final K8sService k8s;
     /** Server 自身升级管理器；为 null 或未启用时，system:upgrade 审批执行失败。 */
     private final UpgradeManager upgrade;
 
+    /** 仅支持防护与运维动作的构造器。 */
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
         this(defense, nodes, ops, null, null, null, null);
     }
 
+    /** 增加 Agent 升级能力的构造器。 */
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade) {
         this(defense, nodes, ops, agentUpgrade, null, null, null);
     }
 
+    /** 增加 Docker 管理面能力的构造器。 */
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade, DockerService docker) {
         this(defense, nodes, ops, agentUpgrade, docker, null, null);
     }
 
+    /** 增加 K8s 直连能力的构造器。 */
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade, DockerService docker, K8sService k8s) {
         this(defense, nodes, ops, agentUpgrade, docker, k8s, null);
     }
 
+    /** 全能力构造器。 */
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade, DockerService docker, K8sService k8s,
                             UpgradeManager upgrade) {
@@ -65,6 +76,7 @@ public class ApprovalExecutor {
         this.upgrade = upgrade;
     }
 
+    /** 按审批入口分发到对应执行器，返回任务/批次标识。 */
     public String execute(ApprovalRequest req) {
         if (req == null) {
             throw new IllegalStateException("审批单为空");
@@ -141,6 +153,7 @@ public class ApprovalExecutor {
         return "agent-upgrade:" + queued;
     }
 
+    /** 执行已批准的防护处置：校验节点在线与能力后创建防护指令，并将申请人 IP 加入白名单避免误封。 */
     private String executeDefense(ApprovalRequest req) {
         if (defense == null) {
             throw new IllegalStateException("防护功能未启用");
@@ -178,6 +191,7 @@ public class ApprovalExecutor {
         return task.id;
     }
 
+    /** 执行已批准的运维动作：容器写动作走 K8s 直连，其余按目标数量创建单条或批量任务。 */
     private String executeOps(ApprovalRequest req) {
         if (isContainerWriteKind(req.opsKind)) {
             return executeK8s(req);
@@ -204,6 +218,7 @@ public class ApprovalExecutor {
                 req.requester, req.requesterIP, req.reason).id;
     }
 
+    /** 判断是否为容器写操作（重启/扩缩容/删除），此类动作走 K8s 直连。 */
     private static boolean isContainerWriteKind(String kind) {
         return "container.restart".equals(kind) || "container.scale".equals(kind)
                 || "container.delete".equals(kind);
@@ -237,6 +252,7 @@ public class ApprovalExecutor {
         return "k8s-" + Long.toString(System.currentTimeMillis(), 36);
     }
 
+    /** 归一化 IP 字符串：去掉 IPv4 端口或 IPv6 方括号与端口，保留裸 IPv6 地址。 */
     static String normalizeWhitelistIP(String ip) {
         if (ip == null) {
             return "";
@@ -256,6 +272,7 @@ public class ApprovalExecutor {
         return out;
     }
 
+    /** 生成防护指令 ID（dfn-<nanoTime>-<随机数>）。 */
     static String genDefenseTaskId(String node) {
         return String.format("dfn-%d-%06x", System.nanoTime(),
                 ThreadLocalRandom.current().nextInt(Integer.MAX_VALUE));

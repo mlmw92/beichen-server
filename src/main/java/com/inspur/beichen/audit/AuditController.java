@@ -11,15 +11,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/** 审计日志接口：查询、哈希链校验与 CSV 导出。 */
 @RestController
 public class AuditController {
 
+    /** 审计事件存储。 */
     private final AuditStore audit;
 
+    /** 注入审计存储。 */
     public AuditController(AuditStore audit) {
         this.audit = audit;
     }
 
+    /** 查询审计事件列表与总数，支持按用户、分类过滤，limit 由存储层限制在 1..1000。 */
     @GetMapping("/api/v1/audit/events")
     @RequirePermission("audit:read")
     public Map<String, Object> events(@RequestParam(defaultValue = "100") int limit,
@@ -32,6 +36,7 @@ public class AuditController {
         return body;
     }
 
+    /** 校验审计哈希链完整性与密钥指纹是否匹配。 */
     @GetMapping("/api/v1/audit/verify")
     @RequirePermission("audit:read")
     public Map<String, Object> verify() {
@@ -51,6 +56,7 @@ public class AuditController {
         return body;
     }
 
+    /** 导出审计事件为 CSV 附件，字段按 RFC 4180 规则转义。 */
     @GetMapping(value = "/api/v1/audit/export", produces = "text/csv;charset=UTF-8")
     @RequirePermission("audit:export")
     public ResponseEntity<String> export(@RequestParam(defaultValue = "2000") int limit,
@@ -75,6 +81,7 @@ public class AuditController {
                 .body(csv.toString());
     }
 
+    /** CSV 字段转义：含逗号、引号或换行时用双引号包裹并转义内部引号。 */
     private static String csv(String value) {
         if (value == null) {
             return "";

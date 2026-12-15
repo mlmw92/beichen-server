@@ -9,12 +9,15 @@ import java.util.Map;
 /** ReportLogs 的生产实现：转述 VictoriaLogsClient.backendInfo() 的自述能力与存储现状。 */
 public class VictoriaReportLogs implements ReportLogs {
 
+    /** VictoriaLogs 客户端。 */
     private final VictoriaLogsClient logs;
 
+    /** 构造适配器。 */
     public VictoriaReportLogs(VictoriaLogsClient logs) {
         this.logs = logs;
     }
 
+    /** 读取 backendInfo() 并转换为报告侧能力模型；字段缺失时使用空默认值。 */
     @Override
     @SuppressWarnings("unchecked")
     public LogCapability capability() {
@@ -50,10 +53,12 @@ public class VictoriaReportLogs implements ReportLogs {
         return new LogCapability(backend, fullText, fieldIndex, notes, scanBudget, storage);
     }
 
+    /** 把后端返回的数值对象安全转为 long，非数值返回 0。 */
     private static long number(Object o) {
         return o instanceof Number n ? n.longValue() : 0L;
     }
 
+    /** 把对象转为字符串，null 返回空字符串。 */
     private static String str(Object o) {
         return o == null ? "" : String.valueOf(o);
     }

@@ -16,18 +16,22 @@ import java.util.Map;
 @RestController
 public class MaintenanceController {
 
+    /** 维护窗口存储。 */
     private final MaintenanceStore store;
 
+    /** 创建 MaintenanceController 实例，接收MaintenanceStore。 */
     public MaintenanceController(MaintenanceStore store) {
         this.store = store;
     }
 
+    /** 读取维护窗口。 */
     @GetMapping("/api/v1/maintenance")
     @RequirePermission("silence:read")
     public MaintenanceWindow get() {
         return store.get();
     }
 
+    /** 保存维护窗口（启用时校验时间范围）。 */
     @PutMapping("/api/v1/maintenance")
     @RequirePermission("silence:write")
     public ResponseEntity<?> put(@RequestBody(required = false) MaintenanceWindow window) {

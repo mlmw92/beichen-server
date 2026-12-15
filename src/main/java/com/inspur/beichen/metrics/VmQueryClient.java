@@ -12,17 +12,24 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
 
+/** 时序库查询客户端：支持区间、即时、原始表达式与回看窗口查询，返回统一 Series 结构。 */
 public class VmQueryClient {
 
+    /** 即时查询 URL。 */
     private final String queryUrl;
+    /** 区间查询 URL。 */
     private final String queryRangeUrl;
+    /** 单次查询超时。 */
     private final Duration timeout;
+    /** HTTP 客户端（HTTP/1.1）。 */
     private final HttpClient http = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5))
             .build();
+    /** JSON 响应解析器。 */
     private final ObjectMapper om = new ObjectMapper();
 
+    /** 拼接基础地址与查询路径，并设置超时（秒）。 */
     public VmQueryClient(String baseUrl, String queryPath, String queryRangePath, int timeoutSeconds) {
         String base = baseUrl.replaceAll("/+$", "");
         this.queryUrl = base + queryPath;
@@ -30,6 +37,7 @@ public class VmQueryClient {
         this.timeout = Duration.ofSeconds(timeoutSeconds);
     }
 
+    /** 区间查询：按 node/metric/labels 拼 PromQL，时间参数由毫秒转秒，step 向上取整到秒。 */
     public List<Series> queryRange(String node, String metric, Map<String, String> labels,
                                    long startMs, long endMs, long stepMs) {
         Map<String, String> params = new LinkedHashMap<>();
@@ -40,6 +48,7 @@ public class VmQueryClient {
         return getSeries(queryRangeUrl, params, "values");
     }
 
+    /** 即时查询：返回每个序列的最新样本（通常只有 1 个点）。 */
     public List<Series> queryInstant(String node, String metric, Map<String, String> labels) {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("query", promql(node, metric, labels));
@@ -69,6 +78,7 @@ public class VmQueryClient {
         return java.math.BigDecimal.valueOf(millis, 3).stripTrailingZeros().toPlainString();
     }
 
+    /** 把时长格式化为 PromQL 支持的 s/m/h 简写（最小 1 秒）。 */
     private static String promDuration(Duration d) {
         long seconds = Math.max(1, d.toSeconds());
         if (seconds % 3600 == 0) {
@@ -80,6 +90,10 @@ public class VmQueryClient {
         return seconds + "s";
     }
 
+    /**
+     * 发起查询并解析 data.result：valueField 为 value 时是单点，为 values 时是点数组；
+     * 非 2xx 响应抛出 RuntimeException。
+     */
     private List<Series> getSeries(String url, Map<String, String> params, String valueField) {
         try {
             String query = params.entrySet().stream()
@@ -120,10 +134,12 @@ public class VmQueryClient {
         }
     }
 
+    /** 把 [秒级时间戳, 值] 节点转为毫秒时间戳的 Point。 */
     private static Point point(JsonNode pair) {
         return new Point((long) (pair.get(0).asDouble() * 1000), pair.get(1).asDouble());
     }
 
+    /** 拼接 PromQL 选择器：node 与 labels 作为等值标签，标签值做引号转义。 */
     private static String promql(String node, String metric, Map<String, String> labels) {
         List<String> parts = new ArrayList<>();
         if (node != null && !node.isBlank()) {
@@ -139,10 +155,12 @@ public class VmQueryClient {
         return parts.isEmpty() ? metric : metric + "{" + String.join(",", parts) + "}";
     }
 
+    /** 转义 PromQL 标签值中的反斜杠与双引号。 */
     private static String escape(String value) {
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
+    /** URL 编码查询参数。 */
     private static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }

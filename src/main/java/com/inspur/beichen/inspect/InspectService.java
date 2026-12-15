@@ -29,16 +29,21 @@ public class InspectService {
     /** 运行态字段：测活与状态翻转这类会自己变的值，进差异清单会淹掉真实配置变更。 */
     static final List<String> DEFAULT_RUNTIME_FIELDS = List.of("up", "status", "uptime", "uptimeSeconds");
 
+    /** 资产存储。 */
     private final AssetStore assets;
+    /** 巡检状态存储。 */
     private final InspectStore store;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
 
+    /** 创建 InspectService 实例，接收AssetStore、InspectStore、NodeRegistry。 */
     public InspectService(AssetStore assets, InspectStore store, NodeRegistry nodes) {
         this.assets = assets;
         this.store = store;
         this.nodes = nodes;
     }
 
+    /** 以调用者身份范围执行巡检。 */
     public InspectRun run(InspectScope scope, AuthPrincipal principal, String actor) {
         boolean limited = principal != null && principal.scope() != null
                 && principal.scope().limitsAssets();
@@ -140,6 +145,7 @@ public class InspectService {
                 inspected.size(), baselined, findings.size(), truncated);
     }
 
+    /** 列出调用者可见的巡检记录。 */
     public List<InspectRun> runs(int limit, AuthPrincipal principal) {
         return store.runs(limit, allowedNodes(principal));
     }
@@ -194,6 +200,7 @@ public class InspectService {
         return true;
     }
 
+    /** 列出调用者可见的基线。 */
     public List<Baseline> baselines(AuthPrincipal principal) {
         List<Baseline> all = store.baselines();
         if (principal == null || principal.isGlobal()) {
@@ -209,6 +216,7 @@ public class InspectService {
         return out;
     }
 
+    /** 列出资产快照头（不可见返回 null）。 */
     public List<Snapshot> snapshots(long assetId, int limit, AuthPrincipal principal) {
         Asset a = assets.get(assetId);
         if (a == null || !visible(a, principal)) {
@@ -252,6 +260,7 @@ public class InspectService {
         return assetAllowed(asset, principal.scope().effectiveAssetSelectors(), true);
     }
 
+    /** 判断资产是否落在显式节点/标签范围内。 */
     static boolean inScope(Asset asset, List<String> allowedNodes,
                            List<Scope.AssetScope> selectors, boolean limited) {
         if (allowedNodes != null && !allowedNodes.contains(asset.node)) {
@@ -260,6 +269,7 @@ public class InspectService {
         return assetAllowed(asset, selectors, limited);
     }
 
+    /** 判断资产是否命中任一业务标签选择器（未受限恒真）。 */
     static boolean assetAllowed(Asset asset, List<Scope.AssetScope> selectors, boolean limited) {
         if (!limited) {
             return true;
@@ -289,6 +299,7 @@ public class InspectService {
         return pick;
     }
 
+    /** 判断字段是否纳入比对：显式 fields 优先，否则排除运行态字段。 */
     static boolean includes(Set<String> pick, String key) {
         if (!pick.isEmpty()) {
             return pick.contains(key);
@@ -296,6 +307,7 @@ public class InspectService {
         return !DEFAULT_RUNTIME_FIELDS.contains(key);
     }
 
+    /** 按关注字段口径提取资产属性。 */
     static Map<String, String> focusFields(Asset asset, Set<String> pick) {
         Map<String, String> out = new java.util.LinkedHashMap<>();
         if (asset.attrs == null) {
@@ -309,6 +321,7 @@ public class InspectService {
         return out;
     }
 
+    /** 构造差异项（冗余资产身份信息）。 */
     private static InspectFinding finding(Asset a, long at, String field, String kind,
                                           String level, String expected, String actual,
                                           long baselineAssetId) {
@@ -321,6 +334,7 @@ public class InspectService {
         return (a == null ? "" : a.trim()).equalsIgnoreCase(b == null ? "" : b.trim());
     }
 
+    /** 生成巡检范围标签文本（无筛选时受限用户为 scope:mine，否则 all）。 */
     static String scopeLabel(InspectScope scope, List<String> allowedNodes) {
         List<String> parts = new ArrayList<>();
         if (scope != null && scope.type() != null && !scope.type().isBlank()) {

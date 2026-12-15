@@ -13,10 +13,14 @@ import java.util.regex.Pattern;
  */
 public final class MatchSet {
 
+    /** 精确匹配条件：标签键 -> 期望值。 */
     private final Map<String, String> match;
+    /** 正则匹配条件：标签键 -> 正则表达式。 */
     private final Map<String, String> matchRegex;
+    /** 已编译的正则表。 */
     private final Map<String, Pattern> compiledRegex = new LinkedHashMap<>();
 
+    /** 构造匹配条件，并预先编译正则表达式（非法正则忽略该条件）。 */
     @JsonCreator
     public MatchSet(@JsonProperty("match") Map<String, String> match,
                     @JsonProperty("matchRegex") Map<String, String> matchRegex) {
@@ -31,18 +35,22 @@ public final class MatchSet {
         }
     }
 
+    /** 返回精确匹配条件。 */
     public Map<String, String> match() {
         return match;
     }
 
+    /** 返回精确匹配条件（JSON 序列化 getter）。 */
     public Map<String, String> getMatch() {
         return match;
     }
 
+    /** 返回正则匹配条件。 */
     public Map<String, String> matchRegex() {
         return matchRegex;
     }
 
+    /** 返回正则匹配条件（JSON 序列化 getter）。 */
     public Map<String, String> getMatchRegex() {
         return matchRegex;
     }
@@ -52,6 +60,7 @@ public final class MatchSet {
         return compiledRegex;
     }
 
+    /** 判断标签是否同时满足全部精确与正则条件。 */
     public boolean matches(Map<String, String> labels) {
         for (Map.Entry<String, String> e : match.entrySet()) {
             if (!e.getValue().equals(labels.get(e.getKey()))) {

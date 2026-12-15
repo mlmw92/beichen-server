@@ -14,17 +14,25 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+/** Agent 日志上报入口：鉴权、来源校验、限流后写入 VictoriaLogs。 */
 @RestController
 public class LogIngestController {
 
+    /** JSON 解析器。 */
     private static final ObjectMapper OM = new ObjectMapper();
 
+    /** Agent 鉴权。 */
     private final AgentAuth agentAuth;
+    /** 日志后端客户端。 */
     private final VictoriaLogsClient logs;
+    /** 节点注册表（校验来源声明）。 */
     private final NodeRegistry nodes;
+    /** 上传限流器。 */
     private final LogRateLimiter limiter;
+    /** 日志后端配置。 */
     private final LegacyConfig.LogVictoriaLogs cfg;
 
+    /** 构造器，注入 Agent 鉴权、日志客户端、节点注册表、限流器与日志后端配置。 */
     public LogIngestController(AgentAuth agentAuth, VictoriaLogsClient logs,
                                NodeRegistry nodes, LogRateLimiter limiter, LegacyConfig cfg) {
         this.agentAuth = agentAuth;
@@ -34,6 +42,10 @@ public class LogIngestController {
         this.cfg = cfg.logVictoriaLogs();
     }
 
+    /**
+     * 接收一批日志：依次校验密钥、启用状态、请求体大小、JSON 格式、来源/容器身份、
+     * 节点是否声明该来源与速率限制，最后写入日志后端并返回接收回执。
+     */
     @PostMapping("/api/v1/logs")
     public ResponseEntity<?> ingest(@RequestHeader(value = "X-Agent-Secret", required = false) String secret,
                                     HttpServletRequest request) {
@@ -93,6 +105,7 @@ public class LogIngestController {
         }
     }
 
+    /** 校验节点是否声明了该日志来源；节点未上报来源清单时放行。 */
     private boolean sourceDeclared(String node, String source) {
         if (node == null || node.isBlank()) {
             return true;
@@ -104,6 +117,7 @@ public class LogIngestController {
         return n.logSources.contains(source);
     }
 
+    /** 估算批次字节数（正文长度 + 每行固定开销 64 字节），用于限流。 */
     private static long estimateBytes(LogBatch b) {
         long n = 0;
         for (LogLine l : b.lines) {

@@ -10,9 +10,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import javax.sql.DataSource;
 import java.util.List;
 
+/** 状态库（关系库）配置：创建 HikariCP 连接池、JdbcTemplate，并在启动时校验表结构。 */
 @Configuration
 public class StateDbConfig {
 
+    /** 根据 database 配置创建连接池；最小空闲连接数不超过最大连接数。 */
     @Bean(destroyMethod = "close")
     public DataSource dataSource(LegacyConfig cfg) {
         HikariConfig hikari = new HikariConfig();
@@ -24,11 +26,13 @@ public class StateDbConfig {
         return new HikariDataSource(hikari);
     }
 
+    /** 基于连接池创建 Spring JdbcTemplate。 */
     @Bean
     public JdbcTemplate jdbcTemplate(DataSource dataSource) {
         return new JdbcTemplate(dataSource);
     }
 
+    /** 启动时执行表结构守卫，缺少必需表则中止启动。 */
     @Bean
     public ApplicationRunner schemaGuard(DataSource dataSource) {
         return args -> new SchemaGuard(dataSource, List.of(

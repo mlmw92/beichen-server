@@ -19,9 +19,17 @@ import java.util.Optional;
 /** 身份 → 报告范围与权限跳过（请求路径与调度路径共用同一实现）。 */
 public final class ReportScope {
 
+    /** 工具类，禁止实例化。 */
     private ReportScope() {
     }
 
+    /**
+     * 按登录身份折算报告范围与因缺少权限而跳过的章节。
+     *
+     * @param p     登录身份，null 表示不限范围
+     * @param nodes 节点注册表，用于按分组过滤可见节点
+     * @return 生效范围与跳过章节说明
+     */
     public static ScopeResolution forPrincipal(AuthPrincipal p, NodeRegistry nodes) {
         if (p == null) {
             return ScopeResolution.all();

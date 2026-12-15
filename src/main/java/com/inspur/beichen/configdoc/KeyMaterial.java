@@ -18,24 +18,31 @@ import java.util.Set;
 @Component
 public class KeyMaterial {
 
+    /** 密钥随机源。 */
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    /** 配置文档加密主密钥（32 字节）；未配置密钥文件时为 null。 */
     private final byte[] masterKey;
+    /** 审计链 HMAC 密钥；未配置密钥文件时为 null。 */
     private final byte[] auditKey;
 
+    /** 按配置加载或首次生成主密钥与审计链密钥。 */
     public KeyMaterial(LegacyConfig cfg) {
         this.masterKey = loadOrCreateMaster(cfg.database().masterKeyFile());
         this.auditKey = loadOrCreateAudit(cfg.auditKeyFile());
     }
 
+    /** 返回配置文档主密钥，可能为 null。 */
     public byte[] masterKey() {
         return masterKey;
     }
 
+    /** 返回审计链密钥，可能为 null。 */
     public byte[] auditKey() {
         return auditKey;
     }
 
+    /** 返回审计链密钥的 SHA-256 摘要前 8 位十六进制指纹，用于审计校验比对密钥是否变更。 */
     public String auditFingerprint() {
         if (auditKey == null) {
             return "";
@@ -48,6 +55,7 @@ public class KeyMaterial {
         }
     }
 
+    /** 读取 32 字节原始或十六进制主密钥；文件不存在时生成新密钥并以 0600 权限写入。 */
     private static byte[] loadOrCreateMaster(String path) {
         if (path == null || path.isBlank()) {
             return null;
@@ -80,6 +88,7 @@ public class KeyMaterial {
         }
     }
 
+    /** 读取审计链密钥（十六进制或原始字节，至少 16 字节）；不存在时生成 32 字节并写为十六进制文本。 */
     private static byte[] loadOrCreateAudit(String path) {
         if (path == null || path.isBlank()) {
             return null;
@@ -111,6 +120,7 @@ public class KeyMaterial {
         }
     }
 
+    /** 尝试把文件内容按十六进制文本解析；非合法十六进制返回 null。 */
     private static byte[] tryHex(byte[] raw) {
         try {
             String s = new String(raw, StandardCharsets.UTF_8).trim();
@@ -120,6 +130,7 @@ public class KeyMaterial {
         }
     }
 
+    /** 尽量把密钥文件权限收紧为仅属主可读写；不支持 POSIX 权限的环境忽略失败。 */
     private static void restrict(Path path) {
         try {
             Files.setPosixFilePermissions(path, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));

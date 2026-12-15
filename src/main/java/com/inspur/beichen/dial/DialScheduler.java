@@ -21,49 +21,68 @@ import java.util.function.Consumer;
  */
 public class DialScheduler {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(DialScheduler.class);
+    /** 调度间隔（毫秒）。 */
     private static final long TICK_MS = 1_000;
 
+    /** 单任务执行器抽象，便于测试注入。 */
     @FunctionalInterface
     public interface DialRunner {
+        /** 执行一次探测。 */
         DialResult run(DialTask task);
     }
 
+    /** 任务存储。 */
     private final DialTaskStore store;
+    /** 探测执行器。 */
     private final DialRunner runner;
+    /** 指标写入回调。 */
     private final Consumer<List<Metric>> metricWriter;
+    /** 并发保护锁。 */
     private final Object lock = new Object();
 
+    /** 告警回调（可后置注入）。 */
     private volatile DialAlertSink sink;
 
+    /** 下次执行时间（任务 ID -> 毫秒）。 */
     private final Map<String, Long> nextRun = new HashMap<>();
+    /** 上次记录的探测间隔（检测 interval 变更）。 */
     private final Map<String, Long> interval = new HashMap<>();
+    /** 已知任务（检测删除）。 */
     private final Map<String, DialTask> known = new HashMap<>();
+    /** 连续失败计数。 */
     private final Map<String, Integer> failCount = new HashMap<>();
+    /** 是否已触发故障告警。 */
     private final Map<String, Boolean> firedDown = new HashMap<>();
 
+    /** 创建 DialScheduler 实例，接收DialTaskStore、Consumer<List<Metric>>。 */
     public DialScheduler(DialTaskStore store, Consumer<List<Metric>> metricWriter) {
         this(store, new DialExecutor()::run, metricWriter);
     }
 
+    /** 创建 DialScheduler 实例，接收DialTaskStore、DialRunner、Consumer<List<Metric>>。 */
     public DialScheduler(DialTaskStore store, DialRunner runner, Consumer<List<Metric>> metricWriter) {
         this.store = store;
         this.runner = runner;
         this.metricWriter = metricWriter;
     }
 
+    /** 注入告警回调。 */
     public void setSink(DialAlertSink sink) {
         synchronized (lock) {
             this.sink = sink;
         }
     }
 
+    /** 读取告警回调。 */
     private DialAlertSink sink() {
         synchronized (lock) {
             return sink;
         }
     }
 
+    /** 定时唤醒入口。 */
     @Scheduled(fixedDelay = TICK_MS, initialDelay = TICK_MS)
     public void tick() {
         runDue(System.currentTimeMillis());
@@ -139,6 +158,7 @@ public class DialScheduler {
         }
     }
 
+    /** 连续失败防抖告警判定：达到阈值才发故障告警，恢复时发恢复告警并清理残留。 */
     private void evaluateAlert(DialTask task, DialResult result, DialAlertSink s) {
         int threshold = task.effectiveFailThreshold();
         if (!result.up()) {
@@ -171,11 +191,13 @@ public class DialScheduler {
         }
     }
 
+    /** 计算任务探测间隔（毫秒）。 */
     private static long taskInterval(DialTask task) {
         int seconds = task.interval() <= 0 ? DialTask.DEFAULT_INTERVAL_SECONDS : task.interval();
         return seconds * 1000L;
     }
 
+    /** 持有锁时清理任务调度状态。 */
     private void clearStateLocked(String id) {
         nextRun.remove(id);
         interval.remove(id);

@@ -17,13 +17,19 @@ import java.util.HexFormat;
  */
 public class AgentUpgradeService {
 
+    /** 默认服务版本号，同时作为下发给 Agent 的目标版本。 */
     public static final String VERSION = "0.1.0-SNAPSHOT";
+    /** 日志记录器。 */
     private static final Logger LOG = LoggerFactory.getLogger(AgentUpgradeService.class);
 
+    /** 节点注册表，用于下发升级指令。 */
     private final NodeRegistry nodes;
+    /** Agent 二进制分发根目录。 */
     private final Path binDir;
+    /** 下发给 Agent 的目标版本号。 */
     private final String currentVersion;
 
+    /** 指定节点注册表、分发目录与目标版本；空值回退为 ./dist 与 VERSION。 */
     public AgentUpgradeService(NodeRegistry nodes, Path binDir, String currentVersion) {
         this.nodes = nodes;
         this.binDir = binDir == null ? Path.of("./dist") : binDir;
@@ -31,6 +37,7 @@ public class AgentUpgradeService {
                 ? VERSION : currentVersion;
     }
 
+    /** 返回节点架构对应的 Agent 二进制路径：binDir/agent/linux/&lt;arch&gt;/agent。 */
     public Path binaryPath(Node node) {
         String arch = node == null || node.arch == null ? "" : node.arch;
         return binDir.resolve("agent").resolve("linux").resolve(arch).resolve("agent");
@@ -49,10 +56,12 @@ public class AgentUpgradeService {
         }
     }
 
+    /** 把升级任务加入节点注册表队列，等待 Agent 下次心跳拉取指令。 */
     public void queueUpgrade(String hostname, String targetSha) {
         nodes.requestUpgrade(hostname, targetSha, currentVersion);
     }
 
+    /** 流式计算文件 SHA-256 并返回小写十六进制字符串。 */
     public static String fileSha256(Path path) throws IOException {
         MessageDigest md;
         try {

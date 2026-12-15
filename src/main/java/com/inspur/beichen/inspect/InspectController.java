@@ -30,18 +30,29 @@ import java.util.Map;
 @RestController
 public class InspectController {
 
+    /** 巡检服务。 */
     private final InspectService service;
+    /** 资产存储。 */
     private final AssetStore assets;
 
+    /** 创建 InspectController 实例，接收InspectService、InspectStore、AssetStore。 */
     public InspectController(InspectService service, InspectStore store, AssetStore assets) {
         this.service = service;
         this.assets = assets;
     }
 
-    /** 触发巡检的请求体；全字段可省（等价于「全部资产、默认关注字段」）。 */
+    /**
+     * 触发巡检的请求体；全字段可省（等价于「全部资产、默认关注字段」）。
+     *
+     * @param type    资产类型过滤
+     * @param node    节点过滤
+     * @param keyword 关键词过滤
+     * @param fields  显式关注字段
+     */
     public record RunRequest(String type, String node, String keyword, List<String> fields) {
     }
 
+    /** 立即执行一次配置巡检。 */
     @PostMapping("/api/v1/inspect/runs")
     @RequirePermission("inspect:run")
     public ResponseEntity<?> create(@RequestBody(required = false) RunRequest req,
@@ -53,6 +64,7 @@ public class InspectController {
         return ResponseEntity.status(201).body(runView(run));
     }
 
+    /** 列出可见的巡检记录。 */
     @GetMapping("/api/v1/inspect/runs")
     @RequirePermission("inspect:read")
     public ResponseEntity<?> runs(@RequestParam(defaultValue = "0") int limit,
@@ -65,6 +77,7 @@ public class InspectController {
         return ResponseEntity.ok(Map.of("runs", out));
     }
 
+    /** 列出某次巡检的差异项（记录不存在或无权返回 404）。 */
     @GetMapping("/api/v1/inspect/runs/{id}/findings")
     @RequirePermission("inspect:read")
     public ResponseEntity<?> findings(@PathVariable long id,
@@ -81,6 +94,7 @@ public class InspectController {
         return ResponseEntity.ok(Map.of("findings", found));
     }
 
+    /** 列出可见的基线（标杆资产）设置。 */
     @GetMapping("/api/v1/inspect/baselines")
     @RequirePermission("inspect:read")
     public ResponseEntity<?> baselines(@RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
@@ -92,6 +106,7 @@ public class InspectController {
         return ResponseEntity.ok(Map.of("baselines", out));
     }
 
+    /** 将资产当前快照设为同类资产的基线。 */
     @PostMapping("/api/v1/assets/{id}/baseline")
     @RequirePermission("assets:write")
     public ResponseEntity<?> setBaseline(@PathVariable long id,
@@ -109,6 +124,7 @@ public class InspectController {
         return ResponseEntity.ok(baselineView(b));
     }
 
+    /** 清除资产类型的基线设置。 */
     @DeleteMapping("/api/v1/assets/{id}/baseline")
     @RequirePermission("assets:write")
     public ResponseEntity<?> clearBaseline(@PathVariable long id,
@@ -125,6 +141,7 @@ public class InspectController {
         return ResponseEntity.ok(body);
     }
 
+    /** 列出资产的配置快照。 */
     @GetMapping("/api/v1/assets/{id}/snapshots")
     @RequirePermission("assets:read")
     public ResponseEntity<?> snapshots(@PathVariable long id,
@@ -145,6 +162,7 @@ public class InspectController {
         return ResponseEntity.ok(Map.of("snapshots", out));
     }
 
+    /** 基线对外视图。 */
     private static Map<String, Object> baselineView(Baseline b) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("typeKey", b.typeKey());
@@ -155,6 +173,7 @@ public class InspectController {
         return view;
     }
 
+    /** 巡检记录对外视图。 */
     private static Map<String, Object> runView(InspectRun run) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("id", run.id());

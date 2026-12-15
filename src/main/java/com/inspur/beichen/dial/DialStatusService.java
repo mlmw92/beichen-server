@@ -17,29 +17,49 @@ import java.util.function.LongSupplier;
  */
 public class DialStatusService {
 
+    /** 一天毫秒数。 */
     private static final long DAY_MS = 24L * 3600 * 1000;
+    /** 可用率聚合步长（1 小时）。 */
     private static final long UPTIME_STEP_MS = 3_600_000L;
 
+    /**
+     * 序列最新值。
+     *
+     * @param value     最新值
+     * @param timestamp 时间戳
+     */
     private record Last(double value, long timestamp) {
     }
 
+    /**
+     * 24 小时可用率。
+     *
+     * @param pct           可用率百分比
+     * @param lastTimestamp 最近采样时间
+     */
     private record Uptime(double pct, long lastTimestamp) {
     }
 
+    /** 任务存储。 */
     private final DialTaskStore store;
+    /** 时序查询客户端。 */
     private final VmQueryClient vm;
+    /** 时钟。 */
     private final LongSupplier clock;
 
+    /** 创建 DialStatusService 实例，接收DialTaskStore、VmQueryClient。 */
     public DialStatusService(DialTaskStore store, VmQueryClient vm) {
         this(store, vm, System::currentTimeMillis);
     }
 
+    /** 创建 DialStatusService 实例，接收DialTaskStore、VmQueryClient、LongSupplier。 */
     public DialStatusService(DialTaskStore store, VmQueryClient vm, LongSupplier clock) {
         this.store = store;
         this.vm = vm;
         this.clock = clock == null ? System::currentTimeMillis : clock;
     }
 
+    /** 汇总公开且启用任务的对外状态（整体状态 up/down/partial/unknown）。 */
     public Map<String, Object> status() {
         long now = clock.getAsLong();
         Map<String, Object> out = new LinkedHashMap<>();
@@ -112,6 +132,7 @@ public class DialStatusService {
         return out;
     }
 
+    /** 容错即时查询（失败返回空列表）。 */
     private List<Series> instant(String metric) {
         try {
             return vm.queryInstant("", metric, Map.of());
@@ -138,6 +159,7 @@ public class DialStatusService {
         return out;
     }
 
+    /** 计算任务 24 小时可用率（多条序列取最差值）。 */
     private Uptime uptime(DialTask task, long now) {
         List<Series> series;
         try {
@@ -175,6 +197,7 @@ public class DialStatusService {
         return new Uptime(roundTo1(worst), lastTs);
     }
 
+    /** 四舍五入保留一位小数。 */
     private static double roundTo1(double v) {
         return Math.floor(v * 10 + 0.5) / 10.0;
     }

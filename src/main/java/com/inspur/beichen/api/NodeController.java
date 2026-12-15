@@ -11,15 +11,19 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Map;
 
+/** 节点查询与删除接口：按当前身份的资源范围过滤可见节点。 */
 @RestController
 public class NodeController {
 
+    /** 内存节点注册表。 */
     private final NodeRegistry nodes;
 
+    /** 注入节点注册表。 */
     public NodeController(NodeRegistry nodes) {
         this.nodes = nodes;
     }
 
+    /** 列出主机节点；受限身份只返回其可见分组内的节点。 */
     @GetMapping("/api/v1/nodes")
     @RequirePermission("nodes:read")
     public Map<String, Object> list(@RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal p) {
@@ -30,6 +34,7 @@ public class NodeController {
         return Map.of("nodes", all);
     }
 
+    /** 按名称查询单个节点；不存在或超出范围统一返回 404，避免泄露节点是否存在。 */
     @GetMapping("/api/v1/nodes/{name}")
     @RequirePermission("nodes:read")
     public ResponseEntity<?> get(@PathVariable String name,
@@ -40,6 +45,7 @@ public class NodeController {
                 .orElseGet(() -> ResponseEntity.status(404).body(Map.of("error", "node not found")));
     }
 
+    /** 删除节点；不存在或超出范围返回 404，成功返回 status=ok。 */
     @DeleteMapping("/api/v1/nodes/{name}")
     @RequirePermission("nodes:write")
     public ResponseEntity<?> delete(@PathVariable String name,

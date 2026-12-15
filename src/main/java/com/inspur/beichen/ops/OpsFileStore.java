@@ -26,9 +26,12 @@ import java.util.function.Predicate;
  */
 public class OpsFileStore {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(OpsFileStore.class);
 
+    /** 文件索引配置命名空间。 */
     public static final String NAMESPACE = "ops_files";
+    /** 单个文件内容配置命名空间前缀。 */
     public static final String CONTENT_NAMESPACE_PREFIX = "ops_file_content:";
     /** 保留的上传文件数上限。 */
     public static final int MAX_FILES = 100;
@@ -39,26 +42,40 @@ public class OpsFileStore {
     public record Content(byte[] data, OpsFileRecord record) {
     }
 
+    /** 索引文档结构。 */
     private static class Snapshot {
+        /** 文件元信息列表。 */
         public List<OpsFileRecord> files = new ArrayList<>();
+        /** 引用号自增序号。 */
         public long seq;
     }
 
+    /** 配置文档存储。 */
     private final ConfigDocumentStore documents;
+    /** 内容加密密钥（可为 null 表示明文）。 */
     private final byte[] key;
+    /** 时钟（便于测试注入）。 */
     private final LongSupplier now;
+    /** 索引持久化器。 */
     private final ConfigDocumentPersister indexPersister;
+    /** JSON 序列化器。 */
     private final ObjectMapper om = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    /** 并发保护锁。 */
     private final Object lock = new Object();
+    /** 引用号 -> 文件元信息（保持插入顺序）。 */
     private final Map<String, OpsFileRecord> files = new LinkedHashMap<>();
+    /** 已分配的最大引用序号。 */
     private long seq;
+    /** 加载索引失败时记录异常，禁止后续覆盖写入。 */
     private Exception loadError;
 
+    /** 创建 OpsFileStore 实例，接收ConfigDocumentStore、byte[]。 */
     public OpsFileStore(ConfigDocumentStore documents, byte[] key) {
         this(documents, key, System::currentTimeMillis);
     }
 
+    /** 创建 OpsFileStore 实例，接收ConfigDocumentStore、byte[]、LongSupplier。 */
     public OpsFileStore(ConfigDocumentStore documents, byte[] key, LongSupplier now) {
         this.documents = documents;
         this.key = key;
@@ -67,10 +84,12 @@ public class OpsFileStore {
         load();
     }
 
+    /** 返回启动时加载索引的错误（无错误为 null）。 */
     public Exception loadError() {
         return loadError;
     }
 
+    /** 从配置文档加载索引，丢弃内容已不存在的引用；解析失败时清空并禁止写入。 */
     private void load() {
         byte[] data;
         try {
@@ -223,6 +242,7 @@ public class OpsFileStore {
         return removed;
     }
 
+    /** 持久化索引快照；失败仅告警不抛出。 */
     private void persist() {
         Snapshot snap = new Snapshot();
         snap.seq = seq;
@@ -235,10 +255,12 @@ public class OpsFileStore {
         }
     }
 
+    /** 获取指定文件内容的持久化器（配置了密钥时加密）。 */
     private ConfigDocumentPersister contentPersister(String ref) {
         return new ConfigDocumentPersister(documents, contentNamespace(ref), key, "json");
     }
 
+    /** 文件内容对应的配置命名空间。 */
     static String contentNamespace(String ref) {
         return CONTENT_NAMESPACE_PREFIX + ref;
     }
@@ -276,6 +298,7 @@ public class OpsFileStore {
         return cleaned;
     }
 
+    /** 计算内容 SHA-256 十六进制摘要。 */
     private static String sha256Hex(byte[] data) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));

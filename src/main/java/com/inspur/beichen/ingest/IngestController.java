@@ -25,19 +25,30 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/** Agent 上行入口：接收全量上报，分发节点注册、指标写入、安全、资产、运维与升级指令。 */
 @RestController
 public class IngestController {
 
+    /** Agent 密钥校验器。 */
     private final AgentAuth agentAuth;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** 指标富化器。 */
     private final MetricEnricher enricher;
+    /** 时序库写入客户端。 */
     private final RemoteWriteClient remoteWrite;
+    /** 运维任务服务（可选）。 */
     private OpsService ops;
+    /** 资产发现服务（可选）。 */
     private AssetDiscovery assetDiscovery;
+    /** 安全事件队列（可选）。 */
     private SecurityEventQueue securityEvents;
+    /** 安全状态存储（可选）。 */
     private SecurityStore securityStore;
+    /** 防护任务存储（可选）。 */
     private DefenseStore defenseStore;
 
+    /** 注入上报处理必需依赖。 */
     public IngestController(AgentAuth agentAuth, NodeRegistry nodes,
                             MetricEnricher enricher, RemoteWriteClient remoteWrite) {
         this.agentAuth = agentAuth;
@@ -46,31 +57,40 @@ public class IngestController {
         this.remoteWrite = remoteWrite;
     }
 
+    /** 可选注入运维服务。 */
     @Autowired(required = false)
     public void setOps(OpsService ops) {
         this.ops = ops;
     }
 
+    /** 可选注入资产发现服务。 */
     @Autowired(required = false)
     public void setAssetDiscovery(AssetDiscovery assetDiscovery) {
         this.assetDiscovery = assetDiscovery;
     }
 
+    /** 可选注入安全事件队列。 */
     @Autowired(required = false)
     public void setSecurityEvents(SecurityEventQueue securityEvents) {
         this.securityEvents = securityEvents;
     }
 
+    /** 可选注入安全状态存储。 */
     @Autowired(required = false)
     public void setSecurityStore(SecurityStore securityStore) {
         this.securityStore = securityStore;
     }
 
+    /** 可选注入防护任务存储。 */
     @Autowired(required = false)
     public void setDefenseStore(DefenseStore defenseStore) {
         this.defenseStore = defenseStore;
     }
 
+    /**
+     * 处理 Agent 全量上报：校验密钥与 node 必填，注册节点，保存安全/资产/运维结果，
+     * 富化并写入指标，最后在响应中携带待执行的防护、运维或升级指令。
+     */
     @PostMapping("/api/v1/report")
     public ResponseEntity<Map<String, Object>> report(
             @RequestHeader(value = "X-Agent-Secret", required = false) String secret,
@@ -133,6 +153,7 @@ public class IngestController {
         return ResponseEntity.ok(body);
     }
 
+    /** 转换并保存安全事件/基线/护栏风险/防护状态与防护任务执行结果，并清理超时任务。 */
     private void applySecurity(ReportPayload payload) {
         if (securityStore != null) {
             boolean hasEvents = payload.securityEvents != null && !payload.securityEvents.isEmpty();
@@ -184,6 +205,7 @@ public class IngestController {
         }
     }
 
+    /** 把上报的安全事件转为服务端实体，节点/IP 缺失时回退到上报报文的值。 */
     private static SecurityEvent convertEvent(ReportPayload.SecurityEvent src, ReportPayload payload) {
         SecurityEvent e = new SecurityEvent();
         e.id = src.id == null ? "" : src.id;
@@ -211,6 +233,7 @@ public class IngestController {
         return e;
     }
 
+    /** 把上报的安全基线转为服务端实体，跳过 null 检查项。 */
     private static SecurityBaseline convertBaseline(ReportPayload.SecurityBaseline src, ReportPayload payload) {
         SecurityBaseline b = new SecurityBaseline();
         String node = src.node == null || src.node.isBlank() ? payload.node : src.node;
@@ -240,6 +263,7 @@ public class IngestController {
         return b;
     }
 
+    /** 把上报的防护状态转为服务端实体。 */
     private static DefenseStatus convertDefenseStatus(ReportPayload.DefenseStatus src) {
         DefenseStatus st = new DefenseStatus();
         st.node = src.node == null ? "" : src.node;

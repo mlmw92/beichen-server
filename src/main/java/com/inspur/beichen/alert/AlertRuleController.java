@@ -34,32 +34,46 @@ public class AlertRuleController {
     /** PromQL 试运行最多回传的序列数：试运行是给人看的，全量返回只会让弹窗卡住。 */
     static final int PREVIEW_LIMIT = 20;
 
+    /** 导出文件名使用的时间戳格式。 */
     private static final DateTimeFormatter EXPORT_TS = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
+    /**
+     * 规则导入请求体。
+     *
+     * @param rules   待导入的规则列表
+     * @param replace 是否替换已有同 ID 规则（true 更新，false 跳过或新建）
+     */
     public record ImportRequest(List<AlertRule> rules, Boolean replace) {
     }
 
+    /** 规则存储。 */
     private final RuleStore store;
+    /** 时序库查询客户端，用于 PromQL 校验与试运行。 */
     private final VmQueryClient vm;
+    /** JSON 序列化器。 */
     private final ObjectMapper json = new ObjectMapper();
 
+    /** 创建 AlertRuleController 实例，接收RuleStore、VmQueryClient。 */
     public AlertRuleController(RuleStore store, VmQueryClient vm) {
         this.store = store;
         this.vm = vm;
     }
 
+    /** 列出全部规则。 */
     @GetMapping("/api/v1/rules")
     @RequirePermission("alerts:read")
     public Map<String, Object> list() {
         return Map.of("rules", store.list());
     }
 
+    /** 返回内置规则模板列表。 */
     @GetMapping("/api/v1/rules/templates")
     @RequirePermission("alerts:read")
     public Map<String, Object> templates() {
         return Map.of("templates", AlertTemplates.defaults());
     }
 
+    /** 新建规则：校验字段与 PromQL 后生成 ID 落库。 */
     @PostMapping("/api/v1/rules")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> create(@RequestBody(required = false) AlertRule rule) {
@@ -76,6 +90,7 @@ public class AlertRuleController {
         return ResponseEntity.ok(created);
     }
 
+    /** 更新指定规则；不存在返回 404。 */
     @PutMapping("/api/v1/rules/{id}")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> update(@PathVariable String id, @RequestBody(required = false) AlertRule rule) {
@@ -96,6 +111,7 @@ public class AlertRuleController {
         return ResponseEntity.ok(Map.of("status", "ok"));
     }
 
+    /** 切换规则的启用/停用状态。 */
     @PostMapping("/api/v1/rules/{id}/toggle")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> toggle(@PathVariable String id) {
@@ -108,6 +124,11 @@ public class AlertRuleController {
         return ResponseEntity.ok(store.get(id).orElse(updated));
     }
 
+    /**
+     * 设置或取消规则静默。
+     * 请求体含 silenced（是否静默）与可选的 silenceUntil（截止时间戳）；
+     * 开启静默且未提供有效截止时间时沿用规则原值。
+     */
     @PostMapping("/api/v1/rules/{id}/toggle-silence")
     @RequirePermission("silence:write")
     public ResponseEntity<?> toggleSilence(@PathVariable String id,
@@ -131,6 +152,7 @@ public class AlertRuleController {
         return ResponseEntity.ok(store.get(id).orElse(updated));
     }
 
+    /** 删除指定规则；不存在返回 404。 */
     @DeleteMapping("/api/v1/rules/{id}")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> delete(@PathVariable String id) {
@@ -142,6 +164,7 @@ public class AlertRuleController {
         return ResponseEntity.ok(Map.of("status", "ok"));
     }
 
+    /** 批量导入规则，返回新建与更新数量；空列表直接返回 0/0。 */
     @PostMapping("/api/v1/rules/import")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> importRules(@RequestBody(required = false) ImportRequest body) {
@@ -225,16 +248,19 @@ public class AlertRuleController {
         return ResponseEntity.ok(out);
     }
 
+    /** PromQL 规则保存前先用真实查询校验表达式可执行。 */
     private void validatePromQL(AlertRule rule) {
         if (AlertRule.TYPE_PROMQL.equals(rule.type())) {
             vm.queryExpr(rule.expr());
         }
     }
 
+    /** 构造 400 错误响应。 */
     private static ResponseEntity<?> badRequest(String message) {
         return ResponseEntity.badRequest().body(Map.of("error", message));
     }
 
+    /** 构造 404 错误响应。 */
     private static ResponseEntity<?> notFound() {
         return ResponseEntity.status(404).body(Map.of("error", "rule not found"));
     }

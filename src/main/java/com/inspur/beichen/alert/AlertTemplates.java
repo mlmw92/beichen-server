@@ -11,9 +11,11 @@ import java.util.List;
  */
 public final class AlertTemplates {
 
+    /** 工具类，禁止实例化。 */
     private AlertTemplates() {
     }
 
+    /** 返回全部内置告警规则模板（65 条）。 */
     public static List<AlertRule> defaults() {
         return List.of(
                 AlertRule.builder().name("CPU 使用率过高").templateGroup("主机").metric("cpu_usage").operator(">").threshold(85).forDuration("5m").severity("warning").scope("all").enabled(true).desc("持续 5 分钟 > 85%。偶发尖峰是正常的，用 For 过滤掉；长期偏高优先看是哪个进程").build(),

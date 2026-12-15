@@ -39,34 +39,48 @@ import java.util.function.LongSupplier;
 @RestController
 public class DefenseController {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(DefenseController.class);
+    /** 动作：启用防护。 */
     private static final String ACTION_ENABLE = "enable";
+    /** 动作：停用防护。 */
     private static final String ACTION_DISABLE = "disable";
+    /** 动作：查询状态。 */
     private static final String ACTION_STATUS = "status";
 
+    /** 安全存储。 */
     private final SecurityStore security;
+    /** 防护任务存储。 */
     private final DefenseStore defense;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** 审计存储。 */
     private final AuditStore audit;
+    /** 时钟。 */
     private final LongSupplier clock;
+    /** 审批门禁。 */
     private final ApprovalGate approvalGate;
 
+    /** 构造器，注入安全存储、防御存储、节点注册表、审计存储与审批门禁（使用系统时钟）。 */
     @Autowired
     public DefenseController(SecurityStore security, DefenseStore defense,
                              NodeRegistry nodes, AuditStore audit, ApprovalGate approvalGate) {
         this(security, defense, nodes, audit, System::currentTimeMillis, approvalGate);
     }
 
+    /** 构造器，注入安全存储、防御存储、节点注册表与审计存储（使用系统时钟，无审批门禁）。 */
     public DefenseController(SecurityStore security, DefenseStore defense,
                              NodeRegistry nodes, AuditStore audit) {
         this(security, defense, nodes, audit, System::currentTimeMillis, null);
     }
 
+    /** 构造器，注入安全存储、防御存储、节点注册表、审计存储与自定义时钟。 */
     public DefenseController(SecurityStore security, DefenseStore defense,
                              NodeRegistry nodes, AuditStore audit, LongSupplier clock) {
         this(security, defense, nodes, audit, clock, null);
     }
 
+    /** 构造器，注入全部依赖，包括自定义时钟与审批门禁。 */
     public DefenseController(SecurityStore security, DefenseStore defense,
                              NodeRegistry nodes, AuditStore audit, LongSupplier clock,
                              ApprovalGate approvalGate) {
@@ -78,6 +92,7 @@ public class DefenseController {
         this.approvalGate = approvalGate;
     }
 
+    /** 列出所有可见节点的防护状态（已上报状态 + 仅有能力声明的节点补空状态）。 */
     @GetMapping("/api/v1/security/defense/status")
     @RequirePermission("security:read")
     public ResponseEntity<?> statuses(
@@ -108,6 +123,7 @@ public class DefenseController {
         return ResponseEntity.ok(Map.of("statuses", views));
     }
 
+    /** 查询单个节点的防护状态（无记录时返回默认空状态）。 */
     @GetMapping("/api/v1/security/defense/status/{node}")
     @RequirePermission("security:read")
     public ResponseEntity<?> status(
@@ -125,6 +141,10 @@ public class DefenseController {
         return ResponseEntity.ok(view(st, defense.allCaps()));
     }
 
+    /**
+     * 向节点下发 enable/disable/status 防护指令：校验节点在线与 Agent 能力；
+     * 写动作经审批门禁（返回 202）后创建任务，并记录审计与日志。
+     */
     @PostMapping("/api/v1/security/defense/{node}/{action}")
     @RequirePermission("security:write")
     public ResponseEntity<?> action(
@@ -221,6 +241,7 @@ public class DefenseController {
         return ResponseEntity.status(202).body(Map.of("task", view));
     }
 
+    /** 列出可见节点的防护任务（可按节点过滤）。 */
     @GetMapping("/api/v1/security/defense/tasks")
     @RequirePermission("security:read")
     public ResponseEntity<?> tasks(
@@ -229,6 +250,7 @@ public class DefenseController {
         return ResponseEntity.ok(Map.of("tasks", visibleTasks(node, principal)));
     }
 
+    /** 列出指定节点的防护任务。 */
     @GetMapping("/api/v1/security/defense/tasks/{node}")
     @RequirePermission("security:read")
     public ResponseEntity<?> tasksByNode(
@@ -241,6 +263,7 @@ public class DefenseController {
         return ResponseEntity.ok(Map.of("tasks", visibleTasks(node, principal)));
     }
 
+    /** 按节点权限过滤任务列表。 */
     private List<DefenseTask> visibleTasks(String node, AuthPrincipal principal) {
         List<DefenseTask> tasks = defense.list(node == null ? null : node);
         List<DefenseTask> out = new ArrayList<>();
@@ -252,6 +275,7 @@ public class DefenseController {
         return out;
     }
 
+    /** 构造防护状态对外视图（省略空字段，补全节点 IP/显示名与 Agent 能力标记）。 */
     private Map<String, Object> view(DefenseStatus st, Map<String, Boolean> caps) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("node", st.node);
@@ -286,6 +310,7 @@ public class DefenseController {
         return view;
     }
 
+    /** 校验路径中的节点是否在主体可访问分组内；未注册节点交给后续逻辑处理。 */
     private ResponseEntity<?> checkPathNodeScope(AuthPrincipal p, String node, String permission) {
         if (p == null || p.isGlobal() || node == null || node.isEmpty()) {
             return null;
@@ -305,6 +330,7 @@ public class DefenseController {
         return ResponseEntity.status(403).body(body);
     }
 
+    /** 判断节点是否对主体可见。 */
     private boolean isNodeVisible(AuthPrincipal p, String node) {
         if (p == null || p.isGlobal()) {
             return true;
@@ -316,6 +342,7 @@ public class DefenseController {
         return nd != null && p.canAccessGroup(nd.group);
     }
 
+    /** 生成防护任务 ID（dfn-<nanoTime>-<随机数>）。 */
     static String genDefenseTaskId(String node) {
         return String.format("dfn-%d-%06x", System.nanoTime(),
                 ThreadLocalRandom.current().nextInt(Integer.MAX_VALUE));

@@ -8,13 +8,17 @@ import org.springframework.stereotype.Component;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+/** 从 Agent 上报报文自动发现资产（主机与 MySQL 实例）并建立 runs_on 关系。 */
 @Component
 public class AssetDiscovery {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(AssetDiscovery.class);
 
+    /** 资产存储。 */
     private final AssetStore store;
 
+    /** 创建 AssetDiscovery 实例，接收AssetStore。 */
     public AssetDiscovery(AssetStore store) {
         this.store = store;
     }
@@ -80,6 +84,7 @@ public class AssetDiscovery {
         }
     }
 
+    /** 仅当值非空白时写入属性。 */
     private static void put(Map<String, String> m, String k, String v) {
         if (v != null && !v.isBlank()) {
             m.put(k, v);

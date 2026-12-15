@@ -4,9 +4,14 @@ import org.springframework.stereotype.Component;
 
 import java.util.*;
 
+/** 指标富化器：补齐 group/node 标签，并把进程、中间件、Nginx 访问统计等快照派生为时序指标。 */
 @Component
 public class MetricEnricher {
 
+    /**
+     * 生成待写入时序库的完整指标列表：先复制原始指标并补 group，
+     * 再追加进程、Redis/K8s/MySQL 等实例存活指标与 Nginx 访问日志派生指标。
+     */
     public List<Metric> enrich(ReportPayload p) {
         List<Metric> out = new ArrayList<>();
         if (p.metrics != null) {
@@ -106,6 +111,9 @@ public class MetricEnricher {
         return out;
     }
 
+    /**
+     * 为指定中间件实例追加 &lt;type&gt;_instance_up 指标（无额外标签的重载，等价于传入空 extraLabels）。
+     */
     private static <T> void ensureInstanceUp(List<Metric> out, ReportPayload p, String name, List<T> instances,
                                              java.util.function.Function<T, String> instance,
                                              java.util.function.Function<T, String> group,
@@ -117,6 +125,10 @@ public class MetricEnricher {
         ensureInstanceUp(out, p, name, instances, instance, group, alias, role, topology, version, up, i -> Map.of());
     }
 
+    /**
+     * 为指定中间件实例追加 &lt;type&gt;_instance_up 指标；若同指标同实例已存在则跳过，
+     * 避免 Agent 原始指标与派生指标重复。
+     */
     private static <T> void ensureInstanceUp(List<Metric> out, ReportPayload p, String name, List<T> instances,
                                              java.util.function.Function<T, String> instance,
                                              java.util.function.Function<T, String> group,
@@ -148,6 +160,7 @@ public class MetricEnricher {
         }
     }
 
+    /** 构造一条指标样本。 */
     private static Metric metric(String node, String name, Map<String, String> labels, double value, long ts) {
         Metric m = new Metric();
         m.node = node;
@@ -158,6 +171,7 @@ public class MetricEnricher {
         return m;
     }
 
+    /** 优先取实例自身分组，空时回退到报文分组。 */
     private static String groupOr(String value, String fallback) {
         return value == null || value.isBlank() ? (fallback == null ? "" : fallback) : value;
     }

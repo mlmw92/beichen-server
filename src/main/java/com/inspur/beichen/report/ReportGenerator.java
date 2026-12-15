@@ -33,37 +33,69 @@ import java.util.function.LongSupplier;
 /** 巡检报告生成器：采集数据、渲染 HTML、持久化历史（与英招 Go 版 report.go 对齐）。 */
 public class ReportGenerator {
 
+    /** 趋势查询步长（1 小时）。 */
     private static final long ONE_HOUR_MS = 3_600_000L;
+    /** 资产变更统计窗口天数。 */
     private static final int ASSET_CHANGE_WINDOW_DAYS = 7;
+    /** 报告周期展示格式。 */
     private static final DateTimeFormatter PERIOD_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    /** 报告 ID 时间戳格式。 */
     private static final DateTimeFormatter ID_FMT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+    /** 历史索引 JSON 序列化器（忽略未知字段，兼容旧版本文件）。 */
     private static final ObjectMapper JSON = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
+    /** 主机 CPU 使用率告警/严重阈值（%）。 */
     private static final double CPU_WARN = 70.0, CPU_CRIT = 85.0;
+    /** 主机内存使用率告警/严重阈值（%）。 */
     private static final double MEM_WARN = 80.0, MEM_CRIT = 90.0;
+    /** 主机磁盘使用率告警/严重阈值（%）。 */
     private static final double DISK_WARN = 80.0, DISK_CRIT = 90.0;
+    /** 中间件连接数使用率告警/严重阈值（%）。 */
     private static final double CONN_WARN = 80.0, CONN_CRIT = 90.0;
+    /** 缓存命中率告警/严重阈值（%，低于即告警，故严重阈值更低）。 */
     private static final double HIT_WARN = 90.0, HIT_CRIT = 80.0;
+    /** Redis 内存使用率告警/严重阈值（%）。 */
     private static final double REDIS_MEM_WARN = 80.0, REDIS_MEM_CRIT = 90.0;
+    /** Redis 命令延迟告警/严重阈值（ms）。 */
     private static final double REDIS_LAT_WARN = 5.0, REDIS_LAT_CRIT = 20.0;
+    /** 数据库语句响应时间告警/严重阈值（ms）。 */
     private static final double DB_LAT_WARN = 50.0, DB_LAT_CRIT = 200.0;
 
+    /** 节点注册表。 */
     private NodeRegistry nodeMgr;
+    /** 指标查询能力。 */
     private ReportMetrics metrics;
+    /** 安全中心存储。 */
     private final SecurityStore secStore;
+    /** 报告文件存放目录。 */
     private final Path dir;
+    /** 时钟源。 */
     private final LongSupplier clock;
+    /** 资产台账聚合能力（可选）。 */
     private ReportAssets assets;
+    /** 日志能力查询（可选）。 */
     private ReportLogs logs;
 
+    /** 保护历史记录列表与落盘的锁。 */
     private final Object historyLock = new Object();
+    /** 历史报告元数据列表（按生成顺序）。 */
     private List<ReportData.ReportMeta> history = new ArrayList<>();
 
+    /** 使用系统时钟构造生成器。 */
     public ReportGenerator(NodeRegistry nodeMgr, ReportMetrics metrics, SecurityStore secStore, Path dir) {
         this(nodeMgr, metrics, secStore, dir, System::currentTimeMillis);
     }
 
+    /**
+     * 构造生成器并加载历史索引。
+     *
+     * @param nodeMgr  节点注册表
+     * @param metrics  指标查询能力
+     * @param secStore 安全中心存储
+     * @param dir      报告目录，null 时使用 reports
+     * @param clock    时钟源，null 时使用系统时钟
+     */
     public ReportGenerator(NodeRegistry nodeMgr, ReportMetrics metrics, SecurityStore secStore,
                            Path dir, LongSupplier clock) {
         this.nodeMgr = nodeMgr;
@@ -79,24 +111,29 @@ public class ReportGenerator {
         this.history = loadHistory();
     }
 
+    /** 注入节点注册表。 */
     public void setNodeRegistry(NodeRegistry nodeMgr) {
         this.nodeMgr = nodeMgr;
     }
 
+    /** 注入指标查询能力。 */
     public void setMetrics(ReportMetrics metrics) {
         this.metrics = metrics;
     }
 
+    /** 注入资产台账聚合能力。 */
     public void setAssets(ReportAssets assets) {
         this.assets = assets;
     }
 
+    /** 注入日志能力查询。 */
     public void setLogs(ReportLogs logs) {
         this.logs = logs;
     }
 
     // ---- 范围与口径 ----
 
+    /** 判断节点是否落在范围快照内；null 或非受限模式视为全部覆盖。 */
     public static boolean scopeCovers(ScopeSnapshot s, String node) {
         if (s == null) {
             return true;
@@ -110,6 +147,7 @@ public class ReportGenerator {
         return s.nodes.contains(node);
     }
 
+    /** 生成范围中文描述（全部节点 / 指定 N 个节点）。 */
     public static String scopeDesc(ScopeSnapshot s, int nodeCount) {
         if (s == null || !ScopeSnapshot.MODE_LIMITED.equals(s.nodeMode)) {
             return String.format(Locale.ROOT, "全部节点（%d 台）", nodeCount);
@@ -120,10 +158,17 @@ public class ReportGenerator {
 
     // ---- 生成与历史 ----
 
+    /** 以指定类型生成全量报告（不限范围、全选章节）。 */
     public String generate(String type) {
         return generateWith(new GenerateOptions(type, null, null, null, null));
     }
 
+    /**
+     * 按选项生成报告：采集数据、渲染 HTML、写入文件并更新历史索引。
+     *
+     * @param opts 生成选项，null 时使用默认选项
+     * @return 生成的报告 ID
+     */
     public String generateWith(GenerateOptions opts) {
         if (opts == null) {
             opts = new GenerateOptions();
@@ -173,6 +218,7 @@ public class ReportGenerator {
         return id;
     }
 
+    /** 读取指定报告 ID 的 HTML 内容；不存在时抛出 IllegalStateException。 */
     public String getHtml(String id) {
         Path path = dir.resolve(id + ".html");
         if (!Files.exists(path)) {
@@ -185,6 +231,7 @@ public class ReportGenerator {
         }
     }
 
+    /** 返回历史报告元数据副本，按生成时间倒序（最新在前）。 */
     public List<ReportData.ReportMeta> history() {
         synchronized (historyLock) {
             List<ReportData.ReportMeta> out = new ArrayList<>(history);
@@ -193,6 +240,7 @@ public class ReportGenerator {
         }
     }
 
+    /** 删除报告文件及历史索引条目；非法 ID 抛出 IllegalArgumentException。 */
     public void delete(String id) {
         if (id == null || id.isEmpty() || id.contains("/") || id.contains("\\") || id.contains("..")) {
             throw new IllegalArgumentException("非法报告 ID: \"" + id + "\"");
@@ -220,10 +268,12 @@ public class ReportGenerator {
         }
     }
 
+    /** 历史索引文件路径。 */
     private Path historyPath() {
         return dir.resolve("history.json");
     }
 
+    /** 加载历史索引文件；不存在或解析失败返回空列表。 */
     private List<ReportData.ReportMeta> loadHistory() {
         Path p = historyPath();
         if (!Files.exists(p)) {
@@ -244,6 +294,7 @@ public class ReportGenerator {
         }
     }
 
+    /** 将历史索引写盘（调用方须持有 historyLock）；失败静默忽略。 */
     private void persistHistoryLocked() {
         try {
             Files.createDirectories(dir);
@@ -256,6 +307,15 @@ public class ReportGenerator {
 
     // ---- 数据收集 ----
 
+    /**
+     * 按范围与章节选项采集报告数据（不渲染、不落盘）。
+     *
+     * @param opts    生成选项
+     * @param startMs 统计窗口开始时间
+     * @param endMs   统计窗口结束时间
+     * @param period  报告周期类型
+     * @return 完整报告数据模型
+     */
     public ReportData collectData(GenerateOptions opts, long startMs, long endMs, String period) {
         if (opts == null) {
             opts = new GenerateOptions();
@@ -437,6 +497,7 @@ public class ReportGenerator {
         return data;
     }
 
+    /** 范围查询封装：指标能力缺失或查询异常时返回空列表。 */
     private List<Series> queryRange(String node, String metric, long startMs, long endMs, long stepMs) {
         if (metrics == null) {
             return List.of();
@@ -449,6 +510,7 @@ public class ReportGenerator {
         }
     }
 
+    /** 即时查询封装：指标能力缺失或查询异常时返回空列表。 */
     private List<Series> queryAllLatest(String metric, Map<String, String> labels) {
         if (metrics == null) {
             return List.of();
@@ -463,6 +525,7 @@ public class ReportGenerator {
 
     // ---- 主机深化指标 ----
 
+    /** 采集节点各网卡的最新收发速率与丢包率，按总速率倒序。 */
     private List<ReportData.NetIfaceStat> collectNetwork(String node) {
         Map<String, String> nodeLabel = Map.of("node", node);
         List<Series> recv = queryAllLatest("network_recv_rate", nodeLabel);
@@ -497,6 +560,7 @@ public class ReportGenerator {
         return out;
     }
 
+    /** 采集节点各磁盘设备的最新读写速率与 IOPS，按总速率倒序。 */
     private List<ReportData.DiskIOStat> collectDiskIO(String node) {
         Map<String, String> nodeLabel = Map.of("node", node);
         List<Series> read = queryAllLatest("disk_read_rate", nodeLabel);
@@ -537,6 +601,7 @@ public class ReportGenerator {
         return out;
     }
 
+    /** 采集节点各分区使用率与容量，按使用率倒序，最多保留 8 个。 */
     private List<ReportData.DiskPartStat> collectPartitions(String node) {
         Map<String, String> nodeLabel = Map.of("node", node);
         List<Series> pct = queryAllLatest("disk_used_percent", nodeLabel);
@@ -578,6 +643,7 @@ public class ReportGenerator {
 
     // ---- 资产与配置 ----
 
+    /** 采集资产与配置章节数据；资产能力缺失或统计失败返回 null。 */
     public ReportData.AssetsSection collectAssets(ScopeSnapshot scope) {
         if (assets == null) {
             return null;
@@ -645,6 +711,7 @@ public class ReportGenerator {
         return sec;
     }
 
+    /** 把范围快照的节点维度转换为过滤列表：非受限返回 null，受限且无节点返回空列表。 */
     private static List<String> scopeNodes(ScopeSnapshot scope) {
         if (scope == null || !ScopeSnapshot.MODE_LIMITED.equals(scope.nodeMode)) {
             return null;
@@ -652,6 +719,7 @@ public class ReportGenerator {
         return scope.nodes == null ? List.of() : new ArrayList<>(scope.nodes);
     }
 
+    /** 把范围快照的业务标签维度转换为标签选择器列表：非受限返回 null。 */
     private static List<ReportAssets.LabelSelector> scopeLabels(ScopeSnapshot scope) {
         if (scope == null || !ScopeSnapshot.MODE_LIMITED.equals(scope.assetMode)) {
             return null;
@@ -669,6 +737,7 @@ public class ReportGenerator {
 
     // ---- 容器与工作负载 ----
 
+    /** 采集容器与工作负载章节数据：合并指标快照与上报清单，无集群时返回 null。 */
     public ReportData.ContainerSection collectContainer(ScopeSnapshot scope) {
         if (metrics == null) {
             return null;
@@ -830,14 +899,19 @@ public class ReportGenerator {
         return sec;
     }
 
+    /** 单个 K8s 集群（node|instance）的指标聚合。 */
     private static final class K8sAgg {
+        /** 节点总数与就绪数。 */
         double nodesTotal, nodesReady;
+        /** Pod 总数、运行中、等待中、失败与异常数。 */
         double podsTotal, podsRunning, podsPending, podsFailed, podsAbnormal;
+        /** Deployment/StatefulSet/DaemonSet 总数与异常数。 */
         double depTotal, depUnhealthy, stsTotal, stsUnhealthy, dsTotal, dsUnhealthy;
     }
 
     // ---- 日志 ----
 
+    /** 采集日志章节数据：转述日志后端能力与存储现状；受限身份不展示全局存储统计。 */
     public ReportData.LogsSection collectLogs(ScopeSnapshot scope) {
         if (logs == null) {
             return null;
@@ -877,6 +951,7 @@ public class ReportGenerator {
 
     // ---- 安全中心 ----
 
+    /** 采集安全中心章节：基线评分统计与周期内安全事件，最多保留 20 条事件。 */
     public ReportData.SecuritySection collectSecurity(ScopeSnapshot scope, long startMs, long endMs) {
         if (secStore == null) {
             return null;
@@ -929,6 +1004,7 @@ public class ReportGenerator {
         return sec;
     }
 
+    /** 把安全事件与低分节点转换为报告发现项。 */
     private static List<ReportData.Finding> buildSecurityFindings(ReportData.SecuritySection sec) {
         List<ReportData.Finding> out = new ArrayList<>();
         if (sec == null) {
@@ -959,6 +1035,7 @@ public class ReportGenerator {
 
     // ---- 结论与环比 ----
 
+    /** 根据主机健康分与发现项级别生成总体结论、评级与 Top 风险。 */
     private ReportData.Conclusion buildConclusion(List<ReportData.NodeStat> nodes,
                                                   List<ReportData.Finding> findings) {
         ReportData.Conclusion c = new ReportData.Conclusion();
@@ -1008,6 +1085,12 @@ public class ReportGenerator {
         return c;
     }
 
+    /**
+     * 计算时间窗口内的全局聚合指标（CPU/内存均值、磁盘峰值均值、健康分与在线率），
+     * 用于与上一周期对比。
+     *
+     * @return [cpuAvg, memAvg, diskMaxAvg, healthAvg, onlineRate]
+     */
     private double[] windowAgg(long startMs, long endMs) {
         List<Node> nodes = nodeMgr == null ? List.of() : nodeMgr.listHostNodes();
         if (nodes.isEmpty()) {
@@ -1051,6 +1134,7 @@ public class ReportGenerator {
                 (double) on / nodes.size() * 100};
     }
 
+    /** 构建本期与上一等长周期的指标对比。 */
     private ReportData.Comparison buildComparison(long startMs, long endMs,
                                                   List<ReportData.NodeStat> nodes,
                                                   ReportData.Summary summary) {
@@ -1083,6 +1167,7 @@ public class ReportGenerator {
 
     // ---- 中间件 ----
 
+    /** 按内置规格采集各类中间件实例的存活、关键指标、状态与连接趋势。 */
     private List<ReportData.MwInstance> collectMiddleware(ScopeSnapshot scope, long startMs, long endMs, long step) {
         List<ReportData.MwInstance> out = new ArrayList<>();
         if (metrics == null) {
@@ -1260,6 +1345,7 @@ public class ReportGenerator {
         return out;
     }
 
+    /** 读取某指标各实例（node|instance）的最新值。 */
     private Map<String, Double> latestByInstance(String metric) {
         Map<String, Double> out = new HashMap<>();
         for (Series s : queryAllLatest(metric, null)) {
@@ -1277,6 +1363,7 @@ public class ReportGenerator {
 
     // ---- 健康评估与发现项 ----
 
+    /** 按 CPU/内存/磁盘峰值、负载与在线状态扣分计算主机健康分与健康级别。 */
     private static void evalHostHealth(ReportData.NodeStat ns) {
         double score = 100.0;
         if (ns.cpuMax >= CPU_CRIT) score -= 30;
@@ -1295,6 +1382,7 @@ public class ReportGenerator {
         else ns.health = "healthy";
     }
 
+    /** 按中间件类型评估实例健康状态（offline/healthy/warning/critical）。 */
     private static String evalMwStatus(ReportData.MwInstance mi) {
         if (!mi.up) {
             return "offline";
@@ -1318,6 +1406,7 @@ public class ReportGenerator {
         return worst;
     }
 
+    /** 构造报告发现项，null 文本字段归一化为空字符串。 */
     private static ReportData.Finding finding(String sev, String category, String resource,
                                               String title, String detail, String impact, String suggestion) {
         ReportData.Finding f = new ReportData.Finding();
@@ -1331,6 +1420,7 @@ public class ReportGenerator {
         return f;
     }
 
+    /** 根据主机与中间件统计生成风险发现项，按级别排序。 */
     private List<ReportData.Finding> buildFindings(List<ReportData.NodeStat> nodes,
                                                    List<ReportData.MwInstance> mw) {
         List<ReportData.Finding> fs = new ArrayList<>();
@@ -1560,15 +1650,22 @@ public class ReportGenerator {
 
     // ---- 工具 ----
 
+    /** 判断序列是否至少包含一个数据点。 */
     private static boolean hasPoints(Series s) {
         return s != null && s.points() != null && !s.points().isEmpty();
     }
 
+    /** 读取序列标签，缺失或为空时返回 fallback。 */
     private static String labelOr(Series s, String key, String fallback) {
         String v = ReportMetrics.label(s, key);
         return v == null || v.isEmpty() ? fallback : v;
     }
 
+    /**
+     * 计算多条序列全部数据点的平均值与最大值。
+     *
+     * @return [avg, max]，均保留一位小数
+     */
     private static double[] avgMax(List<Series> series) {
         double sum = 0;
         long cnt = 0;
@@ -1587,6 +1684,7 @@ public class ReportGenerator {
         return new double[]{round1(avg), round1(max)};
     }
 
+    /** 取首条含数据点序列的最新值，全部为空时返回 null。 */
     private static Double lastValue(List<Series> series) {
         if (series == null) return null;
         for (Series s : series) {
@@ -1597,6 +1695,7 @@ public class ReportGenerator {
         return null;
     }
 
+    /** 把时间戳格式化为相对当前时间的可读文本（刚刚/N 分钟前/N 小时前/N 天前）。 */
     private String relTime(long ms) {
         if (ms == 0) {
             return "未知";
@@ -1609,6 +1708,7 @@ public class ReportGenerator {
         return String.format(Locale.ROOT, "%.0f 天前", d / 86400000.0);
     }
 
+    /** 四舍五入保留一位小数。 */
     private static double round1(double v) {
         return Math.round(v * 10) / 10.0;
     }

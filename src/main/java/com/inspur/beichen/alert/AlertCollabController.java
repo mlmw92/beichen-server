@@ -23,6 +23,17 @@ import java.util.Map;
 @RestController
 public class AlertCollabController {
 
+    /**
+     * 处置操作请求体。
+     *
+     * @param rule     规则名（处置键使用规则名而非规则 ID）
+     * @param host     告警节点
+     * @param instance 告警实例
+     * @param startsAt 告警开始时间戳，必填且大于 0
+     * @param assignee 指派人（仅认领时使用，空则指派给本人）
+     * @param reason   关闭原因（仅关闭时使用）
+     * @param comment  操作附带评论
+     */
     public record ActionRequest(String rule, String host, String instance, Long startsAt,
                                 String assignee, String reason, String comment) {
     }
@@ -30,11 +41,19 @@ public class AlertCollabController {
     private final AckStore acks;
     private final NodeRegistry nodes;
 
+    /** 创建 AlertCollabController 实例，接收AckStore、NodeRegistry。 */
     public AlertCollabController(AckStore acks, NodeRegistry nodes) {
         this.acks = acks;
         this.nodes = nodes;
     }
 
+    /**
+     * 认领告警（或指派给他人）。
+     *
+     * @param body      操作请求体
+     * @param principal 当前登录身份
+     * @return 更新后的处置记录
+     */
     @PostMapping("/api/v1/alerts/ack")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> ack(@RequestBody(required = false) ActionRequest body,
@@ -50,6 +69,13 @@ public class AlertCollabController {
         return ok(info);
     }
 
+    /**
+     * 关闭告警并记录关闭原因。
+     *
+     * @param body      操作请求体
+     * @param principal 当前登录身份
+     * @return 更新后的处置记录
+     */
     @PostMapping("/api/v1/alerts/close")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> close(@RequestBody(required = false) ActionRequest body,
@@ -64,6 +90,13 @@ public class AlertCollabController {
         return ok(info);
     }
 
+    /**
+     * 重新打开告警，回到待处理状态。
+     *
+     * @param body      操作请求体
+     * @param principal 当前登录身份
+     * @return 更新后的处置记录
+     */
     @PostMapping("/api/v1/alerts/reopen")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> reopen(@RequestBody(required = false) ActionRequest body,
@@ -78,6 +111,13 @@ public class AlertCollabController {
         return ok(info);
     }
 
+    /**
+     * 追加评论（不改变处置状态），空评论返回 400。
+     *
+     * @param body      操作请求体
+     * @param principal 当前登录身份
+     * @return 更新后的处置记录
+     */
     @PostMapping("/api/v1/alerts/comment")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> comment(@RequestBody(required = false) ActionRequest body,
@@ -133,15 +173,18 @@ public class AlertCollabController {
         return null;
     }
 
+    /** 查询主机所属节点分组，未知节点返回空字符串。 */
     private String groupOf(String host) {
         return nodes.get(host).map(n -> n.group == null ? "" : n.group).orElse("");
     }
 
+    /** 取操作人用户名，未登录或空用户名记为 anonymous。 */
     private static String actor(AuthPrincipal principal) {
         return principal == null || principal.username() == null
                 || principal.username().isBlank() ? "anonymous" : principal.username();
     }
 
+    /** 统一成功响应：status=ok 并携带最新处置记录。 */
     private static ResponseEntity<?> ok(AckInfo info) {
         return ResponseEntity.ok(Map.of("status", "ok", "ack", info));
     }

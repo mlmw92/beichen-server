@@ -9,14 +9,18 @@ import java.util.List;
 /** ReportAssets 的生产实现：适配 AssetStore 与 InspectStore 的报告聚合查询。 */
 public class StoreReportAssets implements ReportAssets {
 
+    /** 资产台账存储。 */
     private final AssetStore assets;
+    /** 巡检记录存储。 */
     private final InspectStore inspect;
 
+    /** 构造适配器。 */
     public StoreReportAssets(AssetStore assets, InspectStore inspect) {
         this.assets = assets;
         this.inspect = inspect;
     }
 
+    /** 把报告侧过滤条件转换为 AssetStore 的查询过滤条件。 */
     private static AssetStore.ReportFilter toStore(AssetFilter f) {
         List<AssetStore.LabelSelector> labels = null;
         if (f.labels() != null) {
@@ -28,6 +32,7 @@ public class StoreReportAssets implements ReportAssets {
         return new AssetStore.ReportFilter(f.typeKey(), f.nodes(), labels, f.staleBefore());
     }
 
+    /** 适配资产统计查询。 */
     @Override
     public AssetStats stats(AssetFilter filter, long changesSince) {
         AssetStore.ReportStats s = assets.reportStats(toStore(filter), changesSince);
@@ -35,6 +40,7 @@ public class StoreReportAssets implements ReportAssets {
                 s.ignored(), s.changes());
     }
 
+    /** 适配关系总览查询。 */
     @Override
     public LinkOverview linkOverview(AssetFilter scope) {
         AssetStore.LinkOverview ov = assets.linkOverview(toStore(scope));
@@ -47,6 +53,7 @@ public class StoreReportAssets implements ReportAssets {
         return new LinkOverview(ov.totalLinks(), ov.assetsWithoutLinks(), groups);
     }
 
+    /** 适配限定节点范围的巡检运行记录查询。 */
     @Override
     public List<InspectRun> inspectRunsInNodes(int limit, List<String> nodes) {
         List<com.inspur.beichen.inspect.InspectRun> runs = inspect.runsInNodes(limit, nodes);
@@ -58,6 +65,7 @@ public class StoreReportAssets implements ReportAssets {
         return out;
     }
 
+    /** 适配某次巡检在限定节点范围内的发现查询。 */
     @Override
     public FindingsResult inspectFindingsInNodes(long runId, int limit, List<String> nodes) {
         InspectStore.FindingsResult r = inspect.findingsInNodes(runId, limit, nodes);
@@ -70,6 +78,7 @@ public class StoreReportAssets implements ReportAssets {
         return new FindingsResult(out, r.visible());
     }
 
+    /** 适配资产计数查询。 */
     @Override
     public int count(AssetFilter filter) {
         return assets.countAssets(toStore(filter));

@@ -17,8 +17,10 @@ import java.util.Properties;
  */
 public class SmtpMailTransport implements MailTransport {
 
+    /** 连接/读写超时（毫秒）。 */
     private static final int TIMEOUT_MS = 10_000;
 
+    /** 按配置发送纯文本邮件；未启用或无收件人时直接跳过。 */
     @Override
     public void send(NotifyConfig.Email cfg, String subject, String body) throws Exception {
         if (!cfg.enabled) {
@@ -49,6 +51,7 @@ public class SmtpMailTransport implements MailTransport {
         Session session;
         if (cfg.username != null && !cfg.username.isEmpty()) {
             session = Session.getInstance(props, new Authenticator() {
+                /** 返回 SMTP 认证所需的用户名与密码。 */
                 @Override
                 protected PasswordAuthentication getPasswordAuthentication() {
                     return new PasswordAuthentication(cfg.username, cfg.password);

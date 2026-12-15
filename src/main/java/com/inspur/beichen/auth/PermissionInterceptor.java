@@ -9,15 +9,22 @@ import org.springframework.web.servlet.HandlerInterceptor;
 
 import java.nio.charset.StandardCharsets;
 
+/** 权限拦截器：对标注 @RequirePermission 的 Controller 方法校验登录身份与权限点。 */
 @Component
 public class PermissionInterceptor implements HandlerInterceptor {
 
+    /** 认证服务；未装配时为 null。 */
     private final AuthService auth;
 
+    /** 注入认证服务（允许缺失）。 */
     public PermissionInterceptor(ObjectProvider<AuthService> authProvider) {
         this.auth = authProvider.getIfAvailable();
     }
 
+    /**
+     * 先取方法级注解，再取类级注解；认证关闭或未标注时放行，
+     * 未登录返回 401，缺少权限点返回 403。
+     */
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         if (!(handler instanceof HandlerMethod method)) {
@@ -45,6 +52,7 @@ public class PermissionInterceptor implements HandlerInterceptor {
         return true;
     }
 
+    /** 直接写出 JSON 错误响应并结束拦截链。 */
     private static void write(HttpServletResponse response, int status, String body) throws Exception {
         response.setStatus(status);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());

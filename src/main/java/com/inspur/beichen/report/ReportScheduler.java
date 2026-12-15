@@ -27,25 +27,46 @@ public class ReportScheduler {
 
     private static final Logger LOG = LoggerFactory.getLogger(ReportScheduler.class);
 
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "report_schedule";
+    /** 定时触发时记录的执行者标识。 */
     public static final String SCHEDULE_ACTOR = "schedule";
+    /** 默认生成间隔（小时）。 */
     public static final int DEFAULT_INTERVAL_HOURS = 24;
+    /** 最大生成间隔（小时，30 天）。 */
     public static final int MAX_INTERVAL_HOURS = 720;
 
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** 按用户名解析当前范围与权限的函数。 */
     private Function<String, Optional<ScopeResolution>> resolve;
+    /** 时钟源。 */
     private final LongSupplier now;
+    /** YAML 序列化器。 */
     private final YAMLMapper yaml = YAMLMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
             .build();
 
+    /** 保护配置读写与模块开关的互斥锁。 */
     private final Object lock = new Object();
+    /** 当前调度配置（含运行状态）。 */
     private ReportScheduleConfig cfg = new ReportScheduleConfig();
+    /** 报告生成函数。 */
     private Function<GenerateOptions, String> generate;
+    /** 模块关闭判定函数，命中 report/alerting 时跳过执行。 */
     private Predicate<String> moduleGate;
+    /** 是否已记录过模块关闭的跳过日志，避免刷屏。 */
     private boolean skipLogged;
 
+    /**
+     * 构造调度器并加载持久化配置。
+     *
+     * @param generator 报告生成器，可为 null
+     * @param documents 配置文档存储
+     * @param resolve   按用户名解析范围与权限的函数
+     * @param now       时钟源，null 时使用系统时钟
+     */
     public ReportScheduler(ReportGenerator generator, ConfigDocumentStore documents,
                            Function<String, Optional<ScopeResolution>> resolve, LongSupplier now) {
         this.persister = new ConfigDocumentPersister(documents, NAMESPACE, null, "yaml");
@@ -60,6 +81,7 @@ public class ReportScheduler {
         load();
     }
 
+    /** 读取持久化配置；文档不存在时写入默认配置，读取/解析失败使用默认值。 */
     private void load() {
         ReportScheduleConfig initial = new ReportScheduleConfig();
         initial.normalize();
@@ -89,28 +111,33 @@ public class ReportScheduler {
         }
     }
 
+    /** 替换报告生成函数（测试或装配时使用）。 */
     public void setGenerate(Function<GenerateOptions, String> generate) {
         this.generate = generate;
     }
 
+    /** 注入模块关闭判定函数。 */
     public void setModuleGate(Predicate<String> gate) {
         synchronized (lock) {
             this.moduleGate = gate;
         }
     }
 
+    /** 注入按用户名解析范围的函数。 */
     public void setScopeResolver(Function<String, Optional<ScopeResolution>> resolver) {
         synchronized (lock) {
             this.resolve = resolver;
         }
     }
 
+    /** 返回当前调度配置引用。 */
     public ReportScheduleConfig config() {
         synchronized (lock) {
             return cfg;
         }
     }
 
+    /** 返回供前端展示的调度现状（配置、上次运行结果与下次运行时间）。 */
     public ReportScheduleStatus status() {
         synchronized (lock) {
             ReportScheduleStatus st = new ReportScheduleStatus();
@@ -138,6 +165,7 @@ public class ReportScheduler {
         }
     }
 
+    /** 立即生成一次报告（不携带预折算范围）。 */
     public ReportScheduleRun runNow(String by, boolean manual) {
         return runNow(by, manual, null);
     }
@@ -181,6 +209,10 @@ public class ReportScheduler {
         return run;
     }
 
+    /**
+     * 计算本次执行的生效范围：保存时范围与当前身份范围取交集，
+     * 交集为空或身份已失效时抛出异常（fail-closed）。
+     */
     private ScopeResolution effectiveScope(ReportScheduleConfig cfg, String by, boolean manual,
                                            ScopeResolution current) {
         ScopeSnapshot saved = cfg.scope != null ? cfg.scope : ScopeSnapshot.all();
@@ -211,6 +243,7 @@ public class ReportScheduler {
         return new ScopeResolution(eff, cur.skipped());
     }
 
+    /** 把本次运行状态写回配置文档，供重启后判断是否已到周期。 */
     private void recordRun(ReportScheduleRun run) {
         synchronized (lock) {
             cfg.lastRunAt = run.at;
@@ -244,6 +277,7 @@ public class ReportScheduler {
         runNow("", false);
     }
 
+    /** 判断 report 或 alerting 模块是否被关闭。 */
     private boolean moduleDisabled() {
         synchronized (lock) {
             boolean disabled = moduleGate != null && (moduleGate.test("report") || moduleGate.test("alerting"));
@@ -259,6 +293,7 @@ public class ReportScheduler {
         }
     }
 
+    /** 把配置序列化为 YAML 并持久化。 */
     private void write(ReportScheduleConfig config) {
         try {
             byte[] data = yaml.writeValueAsBytes(config);

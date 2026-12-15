@@ -12,6 +12,7 @@ import java.util.Map;
 /** 报告所需的指标查询能力（包装 VmQueryClient，测试可替换为替身）。 */
 public interface ReportMetrics {
 
+    /** 查询指定节点某指标在时间范围内的序列。 */
     List<Series> queryRange(String node, String metric, Map<String, String> labels,
                             long startMs, long endMs, long stepMs);
 
@@ -20,18 +21,22 @@ public interface ReportMetrics {
 
     /** 基于 VmQueryClient 的生产实现。 */
     final class VmReportMetrics implements ReportMetrics {
+        /** 时序库查询客户端。 */
         private final VmQueryClient vm;
 
+        /** 构造生产实现。 */
         public VmReportMetrics(VmQueryClient vm) {
             this.vm = vm;
         }
 
+        /** 透传范围查询到 VmQueryClient。 */
         @Override
         public List<Series> queryRange(String node, String metric, Map<String, String> labels,
                                        long startMs, long endMs, long stepMs) {
             return vm.queryRange(node, metric, labels, startMs, endMs, stepMs);
         }
 
+        /** 把 labels 中的 node 拆出来作为节点过滤，其余标签透传即时查询。 */
         @Override
         public List<Series> queryAllLatest(String metric, Map<String, String> labels) {
             String node = null;
@@ -49,6 +54,7 @@ public interface ReportMetrics {
         }
     }
 
+    /** 取序列最后一个数据点的值，无点时返回 0。 */
     static double lastValue(Series s) {
         if (s == null || s.points() == null || s.points().isEmpty()) {
             return 0;
@@ -57,6 +63,7 @@ public interface ReportMetrics {
         return p.value();
     }
 
+    /** 读取序列标签值，缺失或为 null 时返回空字符串。 */
     static String label(Series s, String key) {
         if (s == null || s.labels() == null) {
             return "";
@@ -65,6 +72,7 @@ public interface ReportMetrics {
         return v == null ? "" : v;
     }
 
+    /** 把第一条序列的数据点转换为报告折线点列表。 */
     static List<ReportData.LinePoint> toPoints(List<Series> series) {
         List<ReportData.LinePoint> out = new ArrayList<>();
         if (series == null || series.isEmpty()) {

@@ -16,33 +16,52 @@ import java.net.URI;
 import java.util.*;
 import java.util.concurrent.*;
 
+/**
+ * 实时指标 WebSocket：连接 {@code /ws?topic=metrics&node=...} 后每秒推送一次最新指标。
+ *
+ * <p>握手阶段校验同源、topic 与 node 参数，并校验受限身份是否能访问目标节点；
+ * 每个连接独立一个定时任务，连接关闭时取消。</p>
+ */
 @Component
 public class MetricsWsHandler extends TextWebSocketHandler {
 
+    /** 每秒推送的指标名列表。 */
     private static final List<String> METRICS = List.of(
             "cpu_usage", "mem_used_percent", "disk_used_percent", "swap_used_percent",
             "network_recv_rate", "network_sent_rate", "network_recv_total", "network_sent_total",
             "load1", "load5", "load15", "disk_read_rate", "disk_write_rate");
 
+    /** 需要按多序列求和后再推送的网络指标。 */
     private static final Set<String> SUM_METRICS = Set.of(
             "network_recv_rate", "network_sent_rate", "network_recv_total", "network_sent_total");
 
+    /** 时序库查询客户端。 */
     private final VmQueryClient vm;
+    /** 节点注册表，用于范围校验。 */
     private final NodeRegistry nodes;
+    /** WebSocket 推送 JSON 编解码。 */
     private final ObjectMapper om = new ObjectMapper();
+    /** 每个连接推送任务的定时线程池。 */
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
+    /** sessionId -> 推送任务，用于连接关闭时取消。 */
     private final Map<String, ScheduledFuture<?>> tasks = new ConcurrentHashMap<>();
 
+    /** 注入时序库客户端与节点注册表。 */
     public MetricsWsHandler(VmQueryClient vm, NodeRegistry nodes) {
         this.vm = vm;
         this.nodes = nodes;
     }
 
+    /** 应用关闭时停止所有推送任务。 */
     @jakarta.annotation.PreDestroy
     public void shutdown() {
         scheduler.shutdownNow();
     }
 
+    /**
+     * 建立连接：校验同源、topic=metrics、node 参数与身份范围，
+     * 通过后为该连接注册每秒一次的推送任务；校验失败按原因关闭连接。
+     */
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         URI uri = session.getUri();
@@ -57,6 +76,7 @@ public class MetricsWsHandler extends TextWebSocketHandler {
             return;
         }
         String node = query.get("node");
+        // 认证开启时，受限身份只能订阅其可见分组内的节点
         Object principal = session.getAttributes().get(PrincipalHandshakeInterceptor.ATTR);
         if (principal instanceof AuthPrincipal p && !p.isGlobal()) {
             Node n = nodes.get(node).orElse(null);
@@ -70,6 +90,7 @@ public class MetricsWsHandler extends TextWebSocketHandler {
         tasks.put(session.getId(), task);
     }
 
+    /** 连接关闭后取消对应推送任务，避免线程泄漏。 */
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         ScheduledFuture<?> task = tasks.remove(session.getId());
@@ -78,6 +99,10 @@ public class MetricsWsHandler extends TextWebSocketHandler {
         }
     }
 
+    /**
+     * 推送一帧最新指标：逐指标查询，单项失败不影响其他指标；
+     * disk_used_percent 由总量与已用量现算，网络类指标按多序列求和。
+     */
     private void push(WebSocketSession session, String node) {
         if (!session.isOpen()) {
             return;
@@ -115,6 +140,7 @@ public class MetricsWsHandler extends TextWebSocketHandler {
         }
     }
 
+    /** 把同一指标的多条序列（如多网卡）最新值求和为一条序列。 */
     private Series sumLatest(String node, String name) {
         List<Series> all = vm.queryInstant(node, name, Map.of());
         double sum = 0;
@@ -133,6 +159,7 @@ public class MetricsWsHandler extends TextWebSocketHandler {
         return new Series(labels, List.of(new com.inspur.beichen.metrics.Point(ts, sum)));
     }
 
+    /** 由 disk_total 与 disk_used 最新值计算磁盘使用率百分比（保留两位小数）。 */
     private Series diskUsage(String node) {
         List<Series> totals = vm.queryInstant(node, "disk_total", Map.of());
         List<Series> used = vm.queryInstant(node, "disk_used", Map.of());
@@ -160,6 +187,7 @@ public class MetricsWsHandler extends TextWebSocketHandler {
                 ts, Math.round(usedValue / total * 10000.0) / 100.0)));
     }
 
+    /** 校验 Origin 与 Host 是否一致；无 Origin（非浏览器客户端）直接放行。 */
     public static boolean sameOrigin(String origin, String host) {        if (origin == null || origin.isBlank()) {
             return true;
         }
@@ -170,6 +198,7 @@ public class MetricsWsHandler extends TextWebSocketHandler {
         }
     }
 
+    /** 构造推送报文：{type:"metrics", node, data:[{name,value,timestamp}]}。 */
     public static Map<String, Object> payload(String node, List<Series> series) {
         List<Map<String, Object>> data = new ArrayList<>();
         for (Series s : series) {
@@ -190,6 +219,7 @@ public class MetricsWsHandler extends TextWebSocketHandler {
         return body;
     }
 
+    /** 解析 WebSocket 握手 URI 的查询串为键值对。 */
     private static Map<String, String> parseQuery(String raw) {
         Map<String, String> out = new HashMap<>();
         if (raw == null || raw.isBlank()) {

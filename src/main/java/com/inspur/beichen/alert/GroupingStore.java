@@ -13,23 +13,30 @@ import org.slf4j.LoggerFactory;
  */
 public class GroupingStore {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(GroupingStore.class);
 
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "alert_grouping";
 
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** YAML 序列化器。 */
     private final YAMLMapper yaml = YAMLMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
             .build();
+    /** 当前分组配置。 */
     private volatile GroupingConfig config = new GroupingConfig();
 
+    /** 创建 GroupingStore 实例，接收ConfigDocumentStore。 */
     public GroupingStore(ConfigDocumentStore documents) {
         this.persister = new ConfigDocumentPersister(documents, NAMESPACE, null, "yaml");
         config.normalize();
         load();
     }
 
+    /** 加载分组配置（失败时使用默认值）。 */
     private void load() {
         byte[] data;
         try {
@@ -52,10 +59,12 @@ public class GroupingStore {
         }
     }
 
+    /** 返回当前分组配置。 */
     public GroupingConfig get() {
         return config;
     }
 
+    /** 归一化、持久化并立即生效分组配置。 */
     public synchronized void save(GroupingConfig incoming) {
         GroupingConfig next = incoming == null ? new GroupingConfig() : incoming;
         next.normalize();

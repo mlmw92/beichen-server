@@ -28,13 +28,22 @@ import java.util.Set;
 @RestController
 public class NodeUpgradeController {
 
+    /**
+     * 批量升级请求体。
+     *
+     * @param names 待升级节点主机名列表
+     */
     public record BatchRequest(List<String> names) {
     }
 
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** Agent 升级服务。 */
     private final AgentUpgradeService upgrade;
+    /** 审批门禁；为 null 表示不启用审批。 */
     private final ApprovalGate approvalGate;
 
+    /** 注入节点注册表、升级服务与审批门禁。 */
     public NodeUpgradeController(NodeRegistry nodes, AgentUpgradeService upgrade,
                                  ApprovalGate approvalGate) {
         this.nodes = nodes;
@@ -42,6 +51,10 @@ public class NodeUpgradeController {
         this.approvalGate = approvalGate;
     }
 
+    /**
+     * 单节点升级：校验节点存在与访问范围，解析 CDN 摘要后经审批门禁，
+     * 通过（或无需审批）则加入升级队列。
+     */
     @PostMapping("/api/v1/nodes/{name}/upgrade")
     @RequirePermission("agent:upgrade")
     public ResponseEntity<?> upgradeNode(@PathVariable String name,
@@ -82,6 +95,10 @@ public class NodeUpgradeController {
         return ResponseEntity.ok(body);
     }
 
+    /**
+     * 批量升级：先校验受限身份是否有越权分组，再整体走一次审批；
+     * 逐节点处理，节点不存在记为 not_found，缺少对应架构二进制记为 no_binary，其余入队。
+     */
     @PostMapping("/api/v1/nodes/upgrade")
     @RequirePermission("agent:upgrade")
     public ResponseEntity<?> upgradeBatch(@RequestBody(required = false) BatchRequest req,
@@ -150,6 +167,7 @@ public class NodeUpgradeController {
         return ResponseEntity.ok(body);
     }
 
+    /** 返回受限身份无权访问的节点分组集合；全局身份或未知节点不产生拒绝项。 */
     private List<String> deniedGroups(AuthPrincipal principal, List<String> names) {
         if (principal == null || principal.isGlobal()) {
             return List.of();

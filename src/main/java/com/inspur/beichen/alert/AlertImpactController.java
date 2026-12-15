@@ -28,17 +28,31 @@ import java.util.Map;
 @RestController
 public class AlertImpactController {
 
+    /** 最多关联查询近期变更的资产数量。 */
     private static final int MAX_IMPACT_ASSETS = 3;
+    /** 最多返回的变更记录条数。 */
     private static final int MAX_CHANGES = 20;
 
+    /** 资产台账存储。 */
     private final AssetStore assets;
+    /** 节点注册表，用于解析节点分组。 */
     private final NodeRegistry nodes;
 
+    /** 创建 AlertImpactController 实例，接收AssetStore、NodeRegistry。 */
     public AlertImpactController(AssetStore assets, NodeRegistry nodes) {
         this.assets = assets;
         this.nodes = nodes;
     }
 
+    /**
+     * 查询告警影响面：匹配资产、近期变更与关系拓扑邻域。
+     *
+     * @param node      告警中的节点标签
+     * @param instance  告警中的实例标签
+     * @param depth     拓扑跳数（默认 2，上限 3）
+     * @param principal 当前登录身份，用于过滤不可见资产
+     * @return 影响面信息；无匹配时返回空列表与说明文字
+     */
     @GetMapping("/api/v1/alerts/impact")
     @RequirePermission("assets:read")
     public ResponseEntity<?> impact(@RequestParam(required = false) String node,
@@ -86,6 +100,7 @@ public class AlertImpactController {
         return ResponseEntity.ok(body);
     }
 
+    /** 汇总前若干资产的近期变更记录，按时间倒序截断到上限。 */
     private List<Map<String, Object>> changes(List<Asset> visible) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (int i = 0; i < visible.size() && i < MAX_IMPACT_ASSETS; i++) {
@@ -104,6 +119,7 @@ public class AlertImpactController {
         return out.size() > MAX_CHANGES ? new ArrayList<>(out.subList(0, MAX_CHANGES)) : out;
     }
 
+    /** 以根资产为中心获取关系邻域，并按可见性过滤节点与边。 */
     private Map<String, Object> topology(Asset root, int depth, AuthPrincipal principal) {
         Map<String, Object> raw = assets.topology(root.id, depth, 0);
         if (raw.isEmpty()) {
@@ -189,6 +205,7 @@ public class AlertImpactController {
         return false;
     }
 
+    /** 把资产转换为前端视图 Map。 */
     private static Map<String, Object> assetView(Asset a) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("id", a.id);
@@ -202,6 +219,7 @@ public class AlertImpactController {
         return view;
     }
 
+    /** 生成拓扑节点/边引用的资产键：typeKey|naturalKey。 */
     private static String key(String typeKey, String naturalKey) {
         return (typeKey == null ? "" : typeKey) + "|" + (naturalKey == null ? "" : naturalKey);
     }
@@ -222,6 +240,7 @@ public class AlertImpactController {
         }
     }
 
+    /** 无匹配资产时生成可操作的排查说明；有匹配时返回空字符串。 */
     private static String note(String node, String instance, int matched) {
         if (matched > 0) {
             return "";

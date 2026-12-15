@@ -32,15 +32,19 @@ import java.util.Map;
 @RestController
 public class OpsFileController {
 
+    /** 运维服务（文件存储访问）。 */
     private final OpsService ops;
+    /** 审计存储。 */
     private final AuditStore audit;
 
+    /** 创建 OpsFileController 实例，接收OpsService、AuditStore。 */
     @Autowired
     public OpsFileController(OpsService ops, AuditStore audit) {
         this.ops = ops;
         this.audit = audit;
     }
 
+    /** 无审计依赖的简化构造器（测试用）。 */
     public OpsFileController(OpsService ops) {
         this(ops, null);
     }
@@ -105,6 +109,7 @@ public class OpsFileController {
                         + (e.getMessage() == null ? "请求格式不合法" : e.getMessage())));
     }
 
+    /** 记录文件上传审计事件（失败不阻断上传）。 */
     private void recordUploadAudit(HttpServletRequest request, AuthPrincipal principal, OpsFileRecord rec) {
         if (audit == null) {
             return;
@@ -127,6 +132,7 @@ public class OpsFileController {
         }
     }
 
+    /** 提取客户端 IP（去除 IPv6 方括号/端口形态中的端口部分）。 */
     private static String clientIP(HttpServletRequest request) {
         if (request == null) {
             return "";

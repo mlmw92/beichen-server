@@ -73,12 +73,19 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 
+/** 应用装配层：集中创建配置、存储、调度器、客户端与控制器等 Bean，并注入跨模块依赖。 */
 @Configuration
 public class BeichenBeans {
 
+    /** 启动日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(BeichenBeans.class);
+    /** 自动生成缺失认证密钥时的随机源。 */
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    /**
+     * 加载 server.yaml；启用认证但未配置 secret 时自动生成随机密钥并告警，
+     * 保证服务可启动但重启后令牌/Agent 密钥会变化。
+     */
     @Bean
     public LegacyConfig legacyConfig(@Value("${beichen.config-file:./server.yaml}") String path) throws IOException {
         LegacyConfig cfg = new LegacyConfigLoader().load(java.nio.file.Path.of(path));
@@ -98,31 +105,37 @@ public class BeichenBeans {
                 cfg.upgrade());
     }
 
+    /** 判断字符串是否为 null 或空白。 */
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
     }
 
+    /** 生成 32 字节随机密钥并转为十六进制字符串。 */
     private static String randomSecret() {
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
         return HexFormat.of().formatHex(bytes);
     }
 
+    /** 暴露认证配置供其他 Bean 注入。 */
     @Bean
     public LegacyConfig.Auth authConfig(LegacyConfig cfg) {
         return cfg.auth();
     }
 
+    /** 暴露 Agent 认证配置供其他 Bean 注入。 */
     @Bean
     public LegacyConfig.AgentAuth agentAuthConfig(LegacyConfig cfg) {
         return cfg.agentAuth();
     }
 
+    /** 使用认证密钥创建 TokenService。 */
     @Bean
     public TokenService tokenService(LegacyConfig cfg) {
         return new TokenService(cfg.auth().secret());
     }
 
+    /** 注册登录认证过滤器（高优先级，位于审计过滤器之前）。 */
     @Bean
     public FilterRegistrationBean<AuthFilter> authFilter(AuthService auth) {
         FilterRegistrationBean<AuthFilter> reg = new FilterRegistrationBean<>(new AuthFilter(auth));
@@ -131,6 +144,7 @@ public class BeichenBeans {
         return reg;
     }
 
+    /** 注册审计过滤器，记录管理端写操作。 */
     @Bean
     public FilterRegistrationBean<AuditFilter> auditFilter(AuditStore audit) {
         FilterRegistrationBean<AuditFilter> reg = new FilterRegistrationBean<>(new AuditFilter(audit));
@@ -139,6 +153,7 @@ public class BeichenBeans {
         return reg;
     }
 
+    /** 报告生成接口的请求体上限为日志上报上限的 4 倍（日志上限非法时回退 4MB）。 */
     @Bean
     public FilterRegistrationBean<BodyLimitFilter> reportBodyLimit(LegacyConfig cfg) {
         long logMax = cfg.logVictoriaLogs().maxBodyBytes() > 0
@@ -150,11 +165,13 @@ public class BeichenBeans {
         return reg;
     }
 
+    /** 时序库写入客户端（Remote Write）。 */
     @Bean
     public RemoteWriteClient remoteWriteClient(LegacyConfig cfg) {
         return new RemoteWriteClient(cfg.tsdb().addr(), cfg.tsdb().writePath(), cfg.tsdb().writeTimeout());
     }
 
+    /** 时序库查询客户端（即时/区间查询）。 */
     @Bean
     public VmQueryClient vmQueryClient(LegacyConfig cfg) {
         return new VmQueryClient(cfg.tsdb().queryAddr(), cfg.tsdb().queryPath(),
@@ -169,11 +186,13 @@ public class BeichenBeans {
                 new ConfigDocumentPersister(documents, RuleStore.SEED_NAMESPACE, null, "yaml"));
     }
 
+    /** 告警事件存储：事件写入时序库并支持查询。 */
     @Bean
     public AlertEventStore alertEventStore(RemoteWriteClient writer, VmQueryClient vm) {
         return new AlertEventStore(writer, vm);
     }
 
+    /** 安全事件内存队列，供告警评估器消费 Agent 上报的安全事件。 */
     @Bean
     public SecurityEventQueue securityEventQueue() {
         return new SecurityEventQueue();
@@ -198,12 +217,14 @@ public class BeichenBeans {
                 new ConfigDocumentPersister(documents, ApprovalStore.NAMESPACE, null, "json"));
     }
 
+    /** 审批配置存储（TTL、需要审批的操作等）。 */
     @Bean
     public ApprovalConfigStore approvalConfigStore(ConfigDocumentStore documents) {
         return new ApprovalConfigStore(
                 new ConfigDocumentPersister(documents, ApprovalConfigStore.NAMESPACE, null, "json"));
     }
 
+    /** 审批门禁：判断操作是否需要审批并记录审批审计。 */
     @Bean
     public ApprovalGate approvalGate(ApprovalStore store, ApprovalConfigStore config, AuditStore audit) {
         return new ApprovalGate(store, config, audit);
@@ -218,6 +239,7 @@ public class BeichenBeans {
         return new OpsFileStore(documents, keys.masterKey());
     }
 
+    /** Agent 升级服务：从 agentBinDir 分发二进制并下发升级任务。 */
     @Bean
     public AgentUpgradeService agentUpgradeService(NodeRegistry nodes, LegacyConfig cfg) {
         return new AgentUpgradeService(nodes, java.nio.file.Path.of(
@@ -225,6 +247,7 @@ public class BeichenBeans {
                 AgentUpgradeService.VERSION);
     }
 
+    /** Docker 管理面服务：按节点连接 Docker API 执行查询与受控操作。 */
     @Bean
     public DockerService dockerService(NodeRegistry nodes) {
         return new DockerService(nodes);
@@ -239,11 +262,13 @@ public class BeichenBeans {
                 "k8s-live.yaml"));
     }
 
+    /** K8s 管理面服务：读取 k8s-live 凭据并执行集群查询与受控操作。 */
     @Bean
     public K8sService k8sService(K8sLiveConfig k8sLiveConfig) {
         return new K8sService(k8sLiveConfig);
     }
 
+    /** 审批执行器：把已通过的审批单分发到防护、运维、升级、容器等具体执行器。 */
     @Bean
     public ApprovalExecutor approvalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                                              AgentUpgradeService agentUpgrade, DockerService docker,
@@ -251,21 +276,25 @@ public class BeichenBeans {
         return new ApprovalExecutor(defense, nodes, ops, agentUpgrade, docker, k8s, upgradeManager);
     }
 
+    /** 告警认领/处理状态存储（状态库表 alert_acks）。 */
     @Bean
     public AckStore ackStore(org.springframework.jdbc.core.JdbcTemplate jdbc) {
         return new AckStore(jdbc);
     }
 
+    /** 通知渠道配置存储（敏感字段使用主密钥加密）。 */
     @Bean
     public NotifyStore notifyStore(ConfigDocumentStore documents, KeyMaterial keys) {
         return new NotifyStore(documents, keys);
     }
 
+    /** 告警通知管道配置存储（重标记、富化、模板）。 */
     @Bean
     public PipelineStore pipelineStore(ConfigDocumentStore documents) {
         return new PipelineStore(documents);
     }
 
+    /** 通知发送器：装配渠道配置、管道与分组配置。 */
     @Bean
     public Notifier notifier(NotifyStore notifyStore, PipelineStore pipeline,
                              GroupingStore grouping) {
@@ -275,21 +304,25 @@ public class BeichenBeans {
         return notifier;
     }
 
+    /** 维护窗口配置存储。 */
     @Bean
     public MaintenanceStore maintenanceStore(ConfigDocumentStore documents) {
         return new MaintenanceStore(documents);
     }
 
+    /** 告警抑制规则存储。 */
     @Bean
     public InhibitStore inhibitStore(ConfigDocumentStore documents) {
         return new InhibitStore(documents);
     }
 
+    /** 告警分组配置存储。 */
     @Bean
     public GroupingStore groupingStore(ConfigDocumentStore documents) {
         return new GroupingStore(documents);
     }
 
+    /** 告警评估器：装配安全事件队列、通知监听、维护窗口、抑制与分组依赖。 */
     @Bean
     public AlertEvaluator alertEvaluator(RuleStore rules, NodeRegistry nodes,
                                          VmQueryClient vm, AlertEventStore events,
@@ -307,11 +340,13 @@ public class BeichenBeans {
         return evaluator;
     }
 
+    /** 拨测任务存储（与 Go 版共用 dialtest 配置文档）。 */
     @Bean
     public DialTaskStore dialTaskStore(ConfigDocumentStore documents) {
         return new DialTaskStore(documents);
     }
 
+    /** 拨测公开状态服务：聚合最新结果供状态页展示。 */
     @Bean
     public DialStatusService dialStatusService(DialTaskStore store, VmQueryClient vm) {
         return new DialStatusService(store, vm, System::currentTimeMillis);
@@ -329,6 +364,7 @@ public class BeichenBeans {
         return scheduler;
     }
 
+    /** VictoriaLogs 日志客户端（写入与查询）。 */
     @Bean
     public VictoriaLogsClient victoriaLogsClient(LegacyConfig cfg) {
         return new VictoriaLogsClient(cfg.logVictoriaLogs());
@@ -358,6 +394,7 @@ public class BeichenBeans {
                 System::currentTimeMillis);
     }
 
+    /** 巡检报告接口控制器。 */
     @Bean
     public ReportController reportController(ReportGenerator generator, ReportScheduler scheduler,
                                              NodeRegistry nodes) {

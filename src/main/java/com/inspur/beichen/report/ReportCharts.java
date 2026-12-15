@@ -10,12 +10,21 @@ import java.util.Locale;
 /** 自包含内联 SVG 图表（与英招 Go 版 charts.go 对齐，不依赖外部 JS）。 */
 public final class ReportCharts {
 
+    /** 趋势图横轴时间标签格式。 */
     private static final DateTimeFormatter SHORT_TIME =
             DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
+    /** 工具类，禁止实例化。 */
     private ReportCharts() {
     }
 
+    /**
+     * 根据节点统计与主机趋势生成内联 SVG 图表列表。
+     *
+     * @param nodes  节点统计列表
+     * @param trends 主机资源趋势列表
+     * @return 图表项列表（CPU 峰值柱状图、健康分布柱状图与各节点趋势折线图）
+     */
     public static List<ReportData.ChartItem> buildCharts(List<ReportData.NodeStat> nodes,
                                                          List<ReportData.HostTrend> trends) {
         List<ReportData.ChartItem> charts = new ArrayList<>();
@@ -67,10 +76,12 @@ public final class ReportCharts {
         return charts;
     }
 
+    /** 判断点列表是否为空。 */
     private static boolean isEmpty(List<ReportData.LinePoint> pts) {
         return pts == null || pts.isEmpty();
     }
 
+    /** 构造图表项对象。 */
     private static ReportData.ChartItem chart(String title, String kind, String svg) {
         ReportData.ChartItem c = new ReportData.ChartItem();
         c.title = title;
@@ -79,6 +90,7 @@ public final class ReportCharts {
         return c;
     }
 
+    /** 健康状态对应的图表颜色，未知状态使用默认蓝色。 */
     public static String statusColor(String status) {
         if (status == null) {
             return "#409eff";
@@ -92,12 +104,15 @@ public final class ReportCharts {
         };
     }
 
+    /** 柱状图数据项。 */
     private record BarItem(String label, double value, String color) {
     }
 
+    /** 折线图数据系列。 */
     private record LineSeries(String name, String color, List<ReportData.LinePoint> points) {
     }
 
+    /** 生成折线图 SVG；无数据时返回空图表。 */
     private static String lineChart(String title, List<LineSeries> series, String unit,
                                     int width, int height) {
         final int padL = 46, padR = 14, padT = 30, padB = 30;
@@ -215,6 +230,7 @@ public final class ReportCharts {
         return sb.toString();
     }
 
+    /** 生成柱状图 SVG；无数据时返回空图表，纵轴上限取「好看」的整数刻度。 */
     private static String barChart(String title, List<BarItem> items, String unit, int width, int height) {
         final int padL = 46, padR = 14, padT = 30, padB = 46;
         int plotW = Math.max(40, width - padL - padR);
@@ -318,12 +334,14 @@ public final class ReportCharts {
         return sb.toString();
     }
 
+    /** 生成带「暂无数据」提示的空图表 SVG。 */
     private static String emptyChart(String title, int width, int height, String msg) {
         return String.format(Locale.ROOT,
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %d %d\" width=\"100%%\" font-family=\"-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif\"><rect x=\"0\" y=\"0\" width=\"%d\" height=\"%d\" fill=\"#fbfcfe\"/><text x=\"46\" y=\"20\" font-size=\"14\" font-weight=\"600\" fill=\"#1f2d3d\">%s</text><text x=\"%d\" y=\"%d\" font-size=\"12\" fill=\"#9aa5b1\" text-anchor=\"middle\">%s</text></svg>",
                 width, height, width, height, escapeXml(title), width / 2, height / 2, escapeXml(msg));
     }
 
+    /** 把数值向上取整到 1/2/2.5/5/10 乘以 10 的幂的刻度。 */
     private static double niceCeil(double v) {
         if (v <= 0) return 1;
         double pow = Math.pow(10, Math.floor(Math.log10(v)));
@@ -337,6 +355,7 @@ public final class ReportCharts {
         return nice * pow;
     }
 
+    /** 坐标轴数值格式化：绝对值 ≥100 取整，否则保留一位小数。 */
     private static String formatNum(double v) {
         if (Math.abs(v) >= 100) {
             return String.format(Locale.ROOT, "%.0f", v);
@@ -344,10 +363,12 @@ public final class ReportCharts {
         return String.format(Locale.ROOT, "%.1f", v);
     }
 
+    /** 毫秒时间戳格式化为短时间标签。 */
     private static String shortTime(long ms) {
         return SHORT_TIME.format(Instant.ofEpochMilli(ms));
     }
 
+    /** 转义 XML 特殊字符，防止标题/标签破坏 SVG 或注入脚本。 */
     static String escapeXml(String s) {
         if (s == null) return "";
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

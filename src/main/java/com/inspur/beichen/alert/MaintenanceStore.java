@@ -13,22 +13,29 @@ import org.slf4j.LoggerFactory;
  */
 public class MaintenanceStore {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(MaintenanceStore.class);
 
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "maintenance";
 
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** YAML 序列化器。 */
     private final YAMLMapper yaml = YAMLMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
             .build();
+    /** 当前维护窗口。 */
     private MaintenanceWindow current = new MaintenanceWindow(false, 0, 0, "");
 
+    /** 创建 MaintenanceStore 实例，接收ConfigDocumentStore。 */
     public MaintenanceStore(ConfigDocumentStore documents) {
         this.persister = new ConfigDocumentPersister(documents, NAMESPACE, null, "yaml");
         load();
     }
 
+    /** 加载持久化配置（失败时按未启用处理）。 */
     private void load() {
         byte[] data;
         try {
@@ -50,10 +57,12 @@ public class MaintenanceStore {
         }
     }
 
+    /** 返回当前维护窗口。 */
     public synchronized MaintenanceWindow get() {
         return current;
     }
 
+    /** 保存维护窗口并立即生效。 */
     public synchronized void set(MaintenanceWindow window) {
         try {
             persister.save(yaml.writeValueAsBytes(window), "system");

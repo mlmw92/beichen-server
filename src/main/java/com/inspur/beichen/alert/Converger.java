@@ -15,9 +15,18 @@ import java.util.Map;
  */
 final class Converger {
 
+    /** 工具类，禁止实例化。 */
     private Converger() {
     }
 
+    /**
+     * 将同组告警收敛为一条头部告警。
+     *
+     * @param events    待收敛的告警列表，null 或不超过 1 条时原样返回
+     * @param headCount 明细中保留的前 N 条告警数量，超出 [1,20] 会被钳制（默认 5）
+     * @param notes     追加到摘要末尾的关联结论说明，可为 null
+     * @return 收敛后的单元素列表（头部告警消息追加了收敛摘要）
+     */
     static List<AlertEvent> converge(List<AlertEvent> events, int headCount, List<String> notes) {
         if (events == null || events.size() <= 1) {
             return events == null ? List.of() : events;
@@ -72,6 +81,7 @@ final class Converger {
         return List.of(head.toBuilder().message(b.toString()).build());
     }
 
+    /** 级别排序权重：critical 最优先，未知级别排最后。 */
     private static int severityRank(String severity) {
         return switch (severity == null ? "" : severity) {
             case "critical" -> 0;
@@ -81,6 +91,7 @@ final class Converger {
         };
     }
 
+    /** 规则名摘要：最多展示前 3 个，其余以「等」省略。 */
     private static String rulesBrief(List<String> names) {
         if (names.size() <= 3) {
             return String.join("、", names);
@@ -88,6 +99,7 @@ final class Converger {
         return String.join("、", names.subList(0, 3)) + " 等";
     }
 
+    /** 按固定顺序输出级别计数，未知级别按名称排序追加在后。 */
     private static String severityBrief(Map<String, Integer> counts) {
         List<String> parts = new ArrayList<>();
         for (String s : List.of("critical", "warning", "info")) {
@@ -104,6 +116,7 @@ final class Converger {
         return String.join(" / ", parts);
     }
 
+    /** 单条告警的简要描述：级别、节点、实例、指标及「值 运算符 阈值」。 */
     private static String eventBrief(AlertEvent e) {
         StringBuilder b = new StringBuilder("[").append(e.severity() == null ? "" : e.severity()).append("] ");
         if (e.node() != null && !e.node().isEmpty()) {

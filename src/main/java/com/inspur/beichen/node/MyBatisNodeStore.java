@@ -7,26 +7,33 @@ import org.springframework.stereotype.Repository;
 import java.util.List;
 import java.util.Map;
 
+/** 节点状态库实现：通过 MyBatis 读写 nodes 表，JSON 字段序列化后存储。 */
 @Repository
 public class MyBatisNodeStore implements NodeStore {
 
+    /** MyBatis 节点 Mapper。 */
     private final NodeMapper mapper;
+    /** JSON 列序列化器。 */
     private final ObjectMapper om = new ObjectMapper();
 
+    /** 注入节点 Mapper。 */
     public MyBatisNodeStore(NodeMapper mapper) {
         this.mapper = mapper;
     }
 
+    /** 加载全部节点并反序列化 JSON 列。 */
     @Override
     public List<Node> loadAll() {
         return mapper.loadRows().stream().map(this::toNode).toList();
     }
 
+    /** 插入或更新节点（不存在时创建，存在时更新字段并保留较大的 last_seen）。 */
     @Override
     public void upsert(Node node) {
         mapper.upsertRaw(toRow(node));
     }
 
+    /** 批量更新节点状态与心跳时间。 */
     @Override
     public void flushHeartbeats(List<Heartbeat> states) {
         for (Heartbeat s : states) {
@@ -34,11 +41,13 @@ public class MyBatisNodeStore implements NodeStore {
         }
     }
 
+    /** 按主机名删除节点。 */
     @Override
     public void delete(String hostname) {
         mapper.delete(hostname);
     }
 
+    /** 把数据库行转换为 Node，JSON 列解析失败时对应字段为 null。 */
     private Node toNode(NodeRow r) {
         Node n = new Node();
         n.hostname = r.hostname;
@@ -58,6 +67,7 @@ public class MyBatisNodeStore implements NodeStore {
         return n;
     }
 
+    /** 把 Node 转换为数据库行，复杂字段序列化为 JSON 并刷新 updatedAt。 */
     private NodeRow toRow(Node n) {
         NodeRow r = new NodeRow();
         r.hostname = n.hostname;
@@ -78,6 +88,7 @@ public class MyBatisNodeStore implements NodeStore {
         return r;
     }
 
+    /** 解析 JSON 列；为空或解析失败返回 null，避免脏数据阻断节点加载。 */
     private <T> T parse(String json, TypeReference<T> type) {
         if (json == null || json.isBlank()) return null;
         try {
@@ -87,6 +98,7 @@ public class MyBatisNodeStore implements NodeStore {
         }
     }
 
+    /** 把对象序列化为 JSON；null 保持 null，序列化失败抛出 IllegalStateException。 */
     private String json(Object value) {
         if (value == null) return null;
         try {
@@ -96,6 +108,7 @@ public class MyBatisNodeStore implements NodeStore {
         }
     }
 
+    /** nodes 表的扁平行结构，JSON 列以字符串形式存放。 */
     public static class NodeRow {
         public String hostname;
         public String mode;

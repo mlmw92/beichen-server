@@ -41,23 +41,34 @@ import java.util.function.LongSupplier;
 @RestController
 public class SecurityController {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(SecurityController.class);
+    /** 合规矩阵导出最大主机数。 */
     static final int MAX_MATRIX_HOSTS = 2000;
+    /** 合规矩阵导出最大单元格数。 */
     static final long MAX_MATRIX_CELLS = 200000;
 
+    /** CSV 中检查时间格式。 */
     private static final DateTimeFormatter CSV_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /** 导出文件名时间格式。 */
     private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
+    /** 安全存储。 */
     private final SecurityStore security;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** 审计存储。 */
     private final AuditStore audit;
+    /** 时钟。 */
     private final LongSupplier clock;
 
+    /** 创建 SecurityController 实例，接收SecurityStore、NodeRegistry、AuditStore。 */
     @Autowired
     public SecurityController(SecurityStore security, NodeRegistry nodes, AuditStore audit) {
         this(security, nodes, audit, System::currentTimeMillis);
     }
 
+    /** 创建 SecurityController 实例，接收SecurityStore、NodeRegistry、AuditStore、LongSupplier。 */
     public SecurityController(SecurityStore security, NodeRegistry nodes, AuditStore audit, LongSupplier clock) {
         this.security = security;
         this.nodes = nodes;
@@ -65,6 +76,7 @@ public class SecurityController {
         this.clock = clock;
     }
 
+    /** 返回安全中心摘要（平均基线评分、事件数、风险节点数、FIM 变更与基线主机数）。 */
     @GetMapping("/api/v1/security/summary")
     @RequirePermission("security:read")
     public ResponseEntity<?> summary(
@@ -81,6 +93,7 @@ public class SecurityController {
         return ResponseEntity.ok(body);
     }
 
+    /** 查询安全事件（可按分类/节点过滤），按节点权限过滤并补全节点 IP。 */
     @GetMapping("/api/v1/security/events")
     @RequirePermission("security:read")
     public ResponseEntity<?> events(
@@ -120,6 +133,7 @@ public class SecurityController {
         return ResponseEntity.ok(body);
     }
 
+    /** 归一化前端筛选值：空值/“全部”类占位值统一为空串表示不过滤。 */
     static String normalizeSecurityFilter(String v) {
         if (v == null) {
             return "";
@@ -131,6 +145,7 @@ public class SecurityController {
         };
     }
 
+    /** 返回可见节点的安全基线列表。 */
     @GetMapping("/api/v1/security/baselines")
     @RequirePermission("security:read")
     public ResponseEntity<?> baselines(
@@ -159,6 +174,10 @@ public class SecurityController {
         return out;
     }
 
+    /**
+     * 导出合规矩阵 CSV（UTF-8 BOM）：行=主机、列=检查项，检查项并集按 key 排序；
+     * 超规模上限返回 400，单元格做公式注入消毒，并记录导出审计。
+     */
     @GetMapping("/api/v1/security/baselines/export")
     @RequirePermission("security:export")
     public ResponseEntity<?> exportBaselines(
@@ -255,6 +274,7 @@ public class SecurityController {
                 + " 格）：请先按分组缩小范围";
     }
 
+    /** 构造矩阵表头：有名称时显示「名称(key)」，否则仅 key。 */
     private static List<String> matrixHeader(List<String> keys, Map<String, String> names) {
         List<String> out = new ArrayList<>(keys.size());
         for (String k : keys) {
@@ -265,6 +285,7 @@ public class SecurityController {
         return out;
     }
 
+    /** 取主机在某检查项上的单元格文本（通过/未通过/空）。 */
     private static String matrixCell(SecurityBaseline b, String key) {
         if (b.items == null) {
             return "";
@@ -277,6 +298,7 @@ public class SecurityController {
         return "";
     }
 
+    /** 格式化评分（保留必要小数位，特殊值输出 NaN/±Inf）。 */
     static String formatScore(double score) {
         if (Double.isNaN(score)) {
             return "NaN";
@@ -287,6 +309,7 @@ public class SecurityController {
         return BigDecimal.valueOf(score).stripTrailingZeros().toPlainString();
     }
 
+    /** 格式化毫秒时间为本地时间字符串（非正值输出空串）。 */
     static String formatCSVTime(long ms) {
         if (ms <= 0) {
             return "";
@@ -306,6 +329,7 @@ public class SecurityController {
         return s;
     }
 
+    /** CSV 字段转义（含逗号、引号或换行时加双引号并转义引号）。 */
     private static String escapeCSVCell(String s) {
         if (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0 || s.indexOf('\r') >= 0) {
             return "\"" + s.replace("\"", "\"\"") + "\"";
@@ -313,6 +337,7 @@ public class SecurityController {
         return s;
     }
 
+    /** 追加一行 CSV（先做公式注入消毒再转义）。 */
     private static void appendCsvRow(StringBuilder csv, List<String> cells) {
         for (int i = 0; i < cells.size(); i++) {
             if (i > 0) {
@@ -323,6 +348,7 @@ public class SecurityController {
         csv.append('\n');
     }
 
+    /** 返回可见节点的护栏组合风险列表。 */
     @GetMapping("/api/v1/security/guard-risks")
     @RequirePermission("security:read")
     public ResponseEntity<?> guardRisks(
@@ -364,6 +390,7 @@ public class SecurityController {
         return ResponseEntity.ok(body);
     }
 
+    /** 判断节点是否对主体可见。 */
     private boolean isNodeVisible(AuthPrincipal p, String node) {
         if (p == null || p.isGlobal()) {
             return true;

@@ -21,6 +21,7 @@ public class UpgradeException extends RuntimeException {
         this(message, task, null);
     }
 
+    /** 构造异常，携带String、UpgradeTask、Throwable。 */
     private UpgradeException(String message, UpgradeTask task, Throwable cause) {
         super(message, cause);
         this.task = task;

@@ -11,17 +11,21 @@ import org.springframework.stereotype.Component;
 @Component
 public class SecurityFlusher {
 
+    /** 安全存储。 */
     private final SecurityStore store;
 
+    /** 创建 SecurityFlusher 实例，接收SecurityStore。 */
     public SecurityFlusher(SecurityStore store) {
         this.store = store;
     }
 
+    /** 定时（每 10 秒）将安全存储的脏数据落盘。 */
     @Scheduled(fixedDelay = 10_000, initialDelay = 10_000)
     public void flush() {
         store.flush();
     }
 
+    /** 应用关闭前补一次落盘，避免丢失最后一批变更。 */
     @PreDestroy
     public void flushOnShutdown() {
         store.flush();

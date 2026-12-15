@@ -25,18 +25,22 @@ import java.util.Map;
 @RestController
 public class InspectScheduleController {
 
+    /** 周期巡检调度器。 */
     private final InspectScheduler scheduler;
 
+    /** 创建 InspectScheduleController 实例，接收InspectScheduler。 */
     public InspectScheduleController(InspectScheduler scheduler) {
         this.scheduler = scheduler;
     }
 
+    /** 返回周期巡检配置与调度现状。 */
     @GetMapping("/api/v1/inspect/schedule")
     @RequirePermission("inspect:read")
     public ResponseEntity<?> status() {
         return ResponseEntity.ok(statusView(scheduler.status()));
     }
 
+    /** 保存周期巡检配置（范围由服务端按当前身份折算覆盖）。 */
     @PutMapping("/api/v1/inspect/schedule")
     @RequirePermission("inspect:run")
     public ResponseEntity<?> save(@RequestBody(required = false) InspectScheduleConfig body,
@@ -54,6 +58,7 @@ public class InspectScheduleController {
         return ResponseEntity.ok(statusView(scheduler.status()));
     }
 
+    /** 立即执行一次周期巡检（失败返回 502 并附运行信息）。 */
     @PostMapping("/api/v1/inspect/schedule/run")
     @RequirePermission("inspect:run")
     public ResponseEntity<?> run(@RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
@@ -68,6 +73,7 @@ public class InspectScheduleController {
         return ResponseEntity.ok(runView(run));
     }
 
+    /** 调度现状对外视图。 */
     private static Map<String, Object> statusView(InspectScheduleStatus status) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("config", configView(status.config()));
@@ -78,6 +84,7 @@ public class InspectScheduleController {
         return body;
     }
 
+    /** 巡检配置对外视图。 */
     private static Map<String, Object> configView(InspectScheduleConfig cfg) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("enabled", cfg.enabled);
@@ -96,6 +103,7 @@ public class InspectScheduleController {
         return view;
     }
 
+    /** 范围快照对外视图（null 清单输出空数组）。 */
     private static Map<String, Object> scopeView(ScopeSnapshot scope) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("nodeMode", scope.nodeMode);
@@ -114,6 +122,7 @@ public class InspectScheduleController {
         return view;
     }
 
+    /** 周期巡检执行结果对外视图。 */
     private static Map<String, Object> runView(InspectScheduleRun run) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("at", run.at());

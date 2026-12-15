@@ -1240,12 +1240,14 @@ public class UpgradeManager {
             }
         }
         Files.walkFileTree(src, new SimpleFileVisitor<>() {
+            /** 进入源目录时在目标目录创建对应子目录。 */
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                 Files.createDirectories(dst.resolve(src.relativize(dir)));
                 return FileVisitResult.CONTINUE;
             }
 
+            /** 复制文件并保留执行位权限。 */
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 Path target = dst.resolve(src.relativize(file));
@@ -1320,6 +1322,7 @@ public class UpgradeManager {
         }
         final long[] total = {0};
         Files.walkFileTree(path, new SimpleFileVisitor<>() {
+            /** 累加每个文件的大小。 */
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                 total[0] += attrs.size();
@@ -1410,12 +1413,14 @@ public class UpgradeManager {
             return;
         }
         Files.walkFileTree(path, new SimpleFileVisitor<>() {
+            /** 先删除目录下的文件。 */
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 Files.deleteIfExists(file);
                 return FileVisitResult.CONTINUE;
             }
 
+            /** 子项删除后再删除目录本身（后序删除）。 */
             @Override
             public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
                 Files.deleteIfExists(dir);

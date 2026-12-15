@@ -17,12 +17,15 @@ import java.util.Map;
 @RestController
 public class InhibitController {
 
+    /** 抑制规则存储。 */
     private final InhibitStore store;
 
+    /** 创建 InhibitController 实例，接收InhibitStore。 */
     public InhibitController(InhibitStore store) {
         this.store = store;
     }
 
+    /** 读取抑制规则列表。 */
     @GetMapping("/api/v1/inhibit")
     @RequirePermission("alerts:read")
     public ResponseEntity<?> get() {
@@ -31,6 +34,7 @@ public class InhibitController {
         return ResponseEntity.ok(body);
     }
 
+    /** 全量保存抑制规则。 */
     @PutMapping("/api/v1/inhibit")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> put(@RequestBody(required = false) List<InhibitRule> rules) {

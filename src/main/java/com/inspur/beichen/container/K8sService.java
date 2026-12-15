@@ -21,22 +21,37 @@ import java.util.TreeMap;
  */
 public class K8sService {
 
+    /** 结果类型：工作负载列表。 */
     static final String KIND_WORKLOADS = "container.workloads";
+    /** 结果类型：Pod 列表。 */
     static final String KIND_PODS = "container.pods";
+    /** 结果类型：事件列表。 */
     static final String KIND_EVENTS = "container.events";
+    /** 结果类型：单对象详情。 */
     static final String KIND_OBJECT = "container.describe";
+    /** 结果类型：Pod 日志。 */
     static final String KIND_LOGS = "container.logs";
+    /** 结果类型：重启工作负载。 */
     static final String KIND_RESTART = "container.restart";
+    /** 结果类型：扩缩容。 */
     static final String KIND_SCALE = "container.scale";
+    /** 结果类型：删除 Pod。 */
     static final String KIND_DELETE = "container.delete";
 
+    /** 工作负载列表上限。 */
     static final int MAX_WORKLOADS = 300;
+    /** Pod 列表上限。 */
     static final int MAX_PODS = 500;
+    /** 事件列表上限。 */
     static final int MAX_EVENTS = 200;
+    /** 日志字节上限。 */
     static final int MAX_LOG_BYTES = 96 << 10;
+    /** 单行日志最大码点数。 */
     static final int LOG_LINE_MAX_RUNES = 500;
+    /** 副本数上限。 */
     static final int MAX_REPLICAS = 500;
 
+    /** Pod 状态/容器等待原因到中文的映射。 */
     private static final Map<String, String> POD_STATUS_ZH = Map.ofEntries(
             Map.entry("Pending", "等待中"),
             Map.entry("Running", "运行中"),
@@ -65,18 +80,22 @@ public class K8sService {
             Map.entry("NodeLost", "节点失联"),
             Map.entry("Shutdown", "已关闭"));
 
+    /** K8s 直连配置。 */
     private final K8sLiveConfig config;
 
+    /** 创建 K8sService 实例，接收K8sLiveConfig。 */
     public K8sService(K8sLiveConfig config) {
         this.config = config;
     }
 
+    /** 返回直连配置。 */
     public K8sLiveConfig config() {
         return config;
     }
 
     // ---- 连接 ----
 
+    /** 获取指定集群的连接，未配置时抛 K8sProxyException。 */
     private K8sHttpClient.Conn conn(String cluster) {
         K8sLiveConfig.Cluster c = config.get(cluster)
                 .orElseThrow(() -> new K8sProxyException(
@@ -86,6 +105,7 @@ public class K8sService {
 
     // ---- 只读查询 ----
 
+    /** 查询工作负载列表（Deployment/StatefulSet/DaemonSet/Job），单个类型失败只记 notice。 */
     public ContainerQueryResult queryWorkloads(String cluster, String namespace) {
         K8sHttpClient.Conn conn = conn(cluster);
         String ns = namespace == null ? "" : namespace;
@@ -98,6 +118,7 @@ public class K8sService {
             appsBase += "/namespaces/" + esc;
             batchBase += "/namespaces/" + esc;
         }
+        /** 工作负载查询目标：展示名称与对应 K8s API 路径。 */
         record Target(String label, String path) {
         }
         List<Target> targets = List.of(
@@ -116,6 +137,7 @@ public class K8sService {
         return res;
     }
 
+    /** 拉取单一类型工作负载并追加行，按上限截断。 */
     private void appendWorkloads(K8sHttpClient.Conn conn, ContainerQueryResult res,
                                  String label, String path) {
         JsonNode list = safeNode(K8sHttpClient.getJSON(conn, path));
@@ -138,6 +160,7 @@ public class K8sService {
         }
     }
 
+    /** 计算工作负载行的 [期望副本, 就绪数, 可用数/补充信息, 状态] 四列。 */
     private static String[] workloadCells(String label, JsonNode it) {
         JsonNode status = it.path("status");
         String desired;
@@ -187,6 +210,7 @@ public class K8sService {
         return new String[]{desired, ready, extra, state};
     }
 
+    /** 查询 Pod 列表（聚合容器就绪数、重启次数与有效状态）。 */
     public ContainerQueryResult queryPods(String cluster, String namespace) {
         K8sHttpClient.Conn conn = conn(cluster);
         String ns = namespace == null ? "" : namespace;
@@ -234,6 +258,7 @@ public class K8sService {
         return res;
     }
 
+    /** 查询事件列表（可按对象名过滤），按事件时间倒序排列。 */
     public ContainerQueryResult queryEvents(String cluster, String namespace, String name) {
         K8sHttpClient.Conn conn = conn(cluster);
         String ns = namespace == null ? "" : namespace;
@@ -277,6 +302,7 @@ public class K8sService {
         return res;
     }
 
+    /** 取事件时间：依次尝试 lastTimestamp / eventTime / firstTimestamp。 */
     private static String eventTime(JsonNode e) {
         for (String field : List.of("lastTimestamp", "eventTime", "firstTimestamp")) {
             String v = text(e, field);
@@ -287,6 +313,7 @@ public class K8sService {
         return "";
     }
 
+    /** 拉取 Pod 日志（支持容器名、行数与时间窗），超长行与超限字节做截断。 */
     public ContainerQueryResult queryLogs(String cluster, String namespace, String pod,
                                           String container, int tailLines, int sinceSeconds) {
         K8sHttpClient.Conn conn = conn(cluster);
@@ -352,6 +379,7 @@ public class K8sService {
 
     // ---- 单对象详情（白名单投影） ----
 
+    /** 查询单个对象详情并按资源类型做白名单投影。 */
     public ContainerQueryResult queryObject(String cluster, String namespace, String resource, String name) {
         K8sHttpClient.Conn conn = conn(cluster);
         ContainerQueryResult res = newResult(KIND_OBJECT, cluster, namespace, List.of("字段", "值"));
@@ -373,6 +401,7 @@ public class K8sService {
         return res;
     }
 
+    /** 根据资源类型拼接 apiserver 对象路径，不支持的类型返回 null。 */
     private static String objectPath(String resource, String namespace, String name) {
         String esc = encPath(namespace);
         String escName = encPath(name);
@@ -388,6 +417,7 @@ public class K8sService {
         };
     }
 
+    /** 投影 Pod 详情：容器镜像、状态、环境变量名与条件。 */
     private static void projectPod(JsonNode raw, ContainerQueryResult res) {
         JsonNode meta = raw.path("metadata");
         JsonNode spec = raw.path("spec");
@@ -416,6 +446,7 @@ public class K8sService {
         appendNotice(res, "环境变量只返回变量名，不返回值；密钥类字段不下发");
     }
 
+    /** 投影工作负载详情：副本数、容器镜像与条件。 */
     private static void projectWorkload(JsonNode raw, ContainerQueryResult res) {
         JsonNode meta = raw.path("metadata");
         JsonNode spec = raw.path("spec");
@@ -439,6 +470,7 @@ public class K8sService {
         appendConditions(res, status);
     }
 
+    /** 投影 Job 详情：活跃/成功/失败数与时间。 */
     private static void projectJob(JsonNode raw, ContainerQueryResult res) {
         JsonNode meta = raw.path("metadata");
         JsonNode status = raw.path("status");
@@ -452,6 +484,7 @@ public class K8sService {
         appendConditions(res, status);
     }
 
+    /** 投影 Service 详情：类型、ClusterIP、选择器与端口。 */
     private static void projectService(JsonNode raw, ContainerQueryResult res) {
         JsonNode meta = raw.path("metadata");
         JsonNode spec = raw.path("spec");
@@ -468,6 +501,7 @@ public class K8sService {
         }
     }
 
+    /** 投影 ConfigMap 详情：仅返回键名，不返回值。 */
     private static void projectConfigMap(JsonNode raw, ContainerQueryResult res) {
         JsonNode meta = raw.path("metadata");
         JsonNode data = raw.get("data");
@@ -492,6 +526,7 @@ public class K8sService {
         appendNotice(res, "ConfigMap 只返回键名，不返回值（内容可能含凭据）");
     }
 
+    /** 追加容器环境变量名列表（不含值）。 */
     private static void appendEnvNames(ContainerQueryResult res, JsonNode spec, String field, String label) {
         JsonNode list = spec.get(field);
         if (list == null || !list.isArray()) {
@@ -515,6 +550,7 @@ public class K8sService {
         }
     }
 
+    /** 追加对象 conditions 条件行。 */
     private static void appendConditions(ContainerQueryResult res, JsonNode status) {
         JsonNode conds = status.get("conditions");
         if (conds == null || !conds.isArray()) {
@@ -528,6 +564,7 @@ public class K8sService {
 
     // ---- 写操作 ----
 
+    /** 通过 patch template 注解触发工作负载滚动重启。 */
     public ContainerQueryResult restartWorkload(String cluster, String namespace, String kind, String name) {
         String resource = workloadResource(kind);
         if (resource == null) {
@@ -554,6 +591,7 @@ public class K8sService {
         return res;
     }
 
+    /** 调整 Deployment/StatefulSet 副本数（DaemonSet 不支持）。 */
     public ContainerQueryResult scaleWorkload(String cluster, String namespace, String kind, String name, int replicas) {
         String resource = workloadResource(kind);
         if (resource == null) {
@@ -579,6 +617,7 @@ public class K8sService {
         return res;
     }
 
+    /** 删除 Pod（由控制器按副本数重建）。 */
     public ContainerQueryResult deletePod(String cluster, String namespace, String name) {
         K8sHttpClient.Conn conn = conn(cluster);
         String path = "/api/v1/namespaces/" + encPath(namespace) + "/pods/" + encPath(name);
@@ -588,6 +627,7 @@ public class K8sService {
         return res;
     }
 
+    /** 工作负载类型名归一化为资源路径段（不支持返回 null）。 */
     private static String workloadResource(String kind) {
         return switch (kind == null ? "" : kind.trim().toLowerCase()) {
             case "deployment", "deployments" -> "deployments";
@@ -597,18 +637,32 @@ public class K8sService {
         };
     }
 
+    /** 持有共享 JsonNodeFactory 的占位类。 */
     private static final class JsonNodeFactoryHolder {
+        /** 共享 JSON 节点工厂。 */
         static final com.fasterxml.jackson.databind.node.JsonNodeFactory OBJECT =
                 com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
     }
 
     // ---- 容器状态与 Pod 有效状态 ----
 
+    /**
+     * 容器状态摘要。
+     *
+     * @param name             容器名
+     * @param ready            是否就绪
+     * @param restartCount     重启次数
+     * @param waitingReason    等待原因
+     * @param terminatedReason 终止原因
+     * @param terminated       是否已终止
+     * @param exitCode         退出码
+     */
     private record ContainerStatus(String name, boolean ready, int restartCount,
                                    String waitingReason, String terminatedReason,
                                    boolean terminated, int exitCode) {
     }
 
+    /** 解析 containerStatuses 数组。 */
     private static List<ContainerStatus> containerStatuses(JsonNode arr) {
         List<ContainerStatus> out = new ArrayList<>();
         if (arr == null || !arr.isArray()) {
@@ -634,6 +688,7 @@ public class K8sService {
         return out;
     }
 
+    /** 计算 Pod 有效状态：优先容器等待原因，其次终止原因/退出码，最后回退 phase。 */
     static String podStatus(String phase, List<ContainerStatus> statuses) {
         for (ContainerStatus c : statuses) {
             String r = trim(c.waitingReason);
@@ -657,10 +712,12 @@ public class K8sService {
         return phase == null ? "" : phase;
     }
 
+    /** 将 Pod 状态翻译为中文，未收录的原样返回。 */
     static String zhPodStatus(String s) {
         return POD_STATUS_ZH.getOrDefault(s, s);
     }
 
+    /** 格式化单个容器状态文本。 */
     private static String containerStatusText(ContainerStatus c) {
         String state = "Running";
         String waiting = trim(c.waitingReason);
@@ -685,6 +742,7 @@ public class K8sService {
 
     // ---- 小工具 ----
 
+    /** 创建带命名空间的结果对象。 */
     private static ContainerQueryResult newResult(String kind, String cluster, String namespace,
                                                   List<String> columns) {
         ContainerQueryResult r = ContainerQueryResult.create(kind, cluster, columns);
@@ -692,10 +750,12 @@ public class K8sService {
         return r;
     }
 
+    /** null 转 MissingNode，便于链式 path 访问。 */
     private static JsonNode safeNode(JsonNode n) {
         return n == null ? MissingNode.getInstance() : n;
     }
 
+    /** 读取 JSON 字段文本（缺失返回空串）。 */
     private static String text(JsonNode node, String field) {
         if (node == null) {
             return "";
@@ -703,6 +763,7 @@ public class K8sService {
         return str(node.get(field));
     }
 
+    /** 将 JSON 节点转为文本（整数型数字不带小数点）。 */
     private static String str(JsonNode v) {
         if (v == null || v.isNull() || v.isMissingNode()) {
             return "";
@@ -724,6 +785,7 @@ public class K8sService {
         return v.toString();
     }
 
+    /** 读取 JSON 字段整数（缺失返回 0）。 */
     private static int intField(JsonNode node, String field) {
         if (node == null) {
             return 0;
@@ -731,6 +793,7 @@ public class K8sService {
         return node.path(field).asInt(0);
     }
 
+    /** 空值回退到默认值。 */
     private static String fallback(String v, String def) {
         if (v == null || v.trim().isEmpty()) {
             return def;
@@ -738,10 +801,12 @@ public class K8sService {
         return v;
     }
 
+    /** null 安全去空白。 */
     private static String trim(String v) {
         return v == null ? "" : v.trim();
     }
 
+    /** 将 JSON 对象格式化为 key=value 排序串（空返回 —）。 */
     private static String joinMap(JsonNode v) {
         if (v == null || !v.isObject() || v.size() == 0) {
             return "—";
@@ -752,6 +817,7 @@ public class K8sService {
         return String.join(", ", parts);
     }
 
+    /** 按码点截断单行文本并追加省略号。 */
     static String truncateLine(String s, int max) {
         if (s == null) {
             return "";
@@ -764,6 +830,7 @@ public class K8sService {
         return s.substring(0, end) + "…";
     }
 
+    /** 将 ISO 时间格式化为 yyyy-MM-dd HH:mm:ss（空值返回 —）。 */
     static String formatK8sTime(String s) {
         if (s == null || s.isEmpty() || "<nil>".equals(s)) {
             return "—";
@@ -774,6 +841,7 @@ public class K8sService {
         return s;
     }
 
+    /** 追加 notice 文本（分号分隔）。 */
     private static void appendNotice(ContainerQueryResult res, String add) {
         if (res.notice == null || res.notice.isEmpty()) {
             res.notice = add;
@@ -782,10 +850,12 @@ public class K8sService {
         }
     }
 
+    /** URL 路径段编码（空格转 %20）。 */
     private static String encPath(String s) {
         return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
+    /** 拼接 URL 查询串。 */
     private static String query(Map<String, String> params) {
         StringBuilder out = new StringBuilder();
         for (Map.Entry<String, String> e : params.entrySet()) {

@@ -11,19 +11,39 @@ import java.util.List;
  */
 public class GroupingConfig {
 
+    /** 是否启用分组。 */
     public boolean enabled;
+    /** 分组维度标签键，默认 name。 */
     public List<String> groupBy = new java.util.ArrayList<>();
+    /** 首次分组等待时长（如 30s）。 */
     public String groupWait = "";
+    /** 后续汇总间隔（如 5m）。 */
     public String groupInterval = "";
     /** null 表示未配置（默认开启）；显式 false 才关闭。 */
     public Boolean converge;
+    /** 收敛聚类维度，默认 rule + severity。 */
     public List<String> convergeBy = new java.util.ArrayList<>();
+    /** 收敛窗口（如 10m）。 */
     public String convergeWindow = "";
+    /** 收敛摘要中保留的 Top N 明细条数，范围 1~20，默认 5。 */
     public int headCount;
 
+    /** 无参构造，字段默认值需显式调用 {@link #normalize()} 生效。 */
     public GroupingConfig() {
     }
 
+    /**
+     * 构造并归一化分组配置。
+     *
+     * @param enabled        是否启用分组
+     * @param groupBy        分组维度
+     * @param groupWait      首次等待时长
+     * @param groupInterval  后续汇总间隔
+     * @param converge       是否收敛（null 视为开启）
+     * @param convergeBy     收敛聚类维度
+     * @param convergeWindow 收敛窗口
+     * @param headCount      摘要明细条数
+     */
     public GroupingConfig(boolean enabled, List<String> groupBy, String groupWait,
                           String groupInterval, Boolean converge, List<String> convergeBy,
                           String convergeWindow, int headCount) {
@@ -38,6 +58,7 @@ public class GroupingConfig {
         normalize();
     }
 
+    /** 收敛是否生效：未配置时默认开启。 */
     public boolean convergeEnabled() {
         return converge == null || converge;
     }
@@ -70,70 +91,87 @@ public class GroupingConfig {
         }
     }
 
+    /** 是否启用分组。 */
     public boolean isEnabled() {
         return enabled;
     }
 
+    /** 是否启用分组（record 风格访问器）。 */
     public boolean enabled() {
         return enabled;
     }
 
+    /** 分组维度。 */
     public List<String> groupBy() {
         return groupBy;
     }
 
+    /** 首次等待时长。 */
     public String groupWait() {
         return groupWait;
     }
 
+    /** 后续汇总间隔。 */
     public String groupInterval() {
         return groupInterval;
     }
 
+    /** 是否收敛（原始配置值，null 表示未配置）。 */
     public Boolean converge() {
         return converge;
     }
 
+    /** 收敛聚类维度。 */
     public List<String> convergeBy() {
         return convergeBy;
     }
 
+    /** 收敛窗口。 */
     public String convergeWindow() {
         return convergeWindow;
     }
 
+    /** 摘要明细条数。 */
     public int headCount() {
         return headCount;
     }
 
+    /** 分组维度（JavaBean 访问器）。 */
     public List<String> getGroupBy() {
         return groupBy;
     }
 
+    /** 首次等待时长（JavaBean 访问器）。 */
     public String getGroupWait() {
         return groupWait;
     }
 
+    /** 后续汇总间隔（JavaBean 访问器）。 */
     public String getGroupInterval() {
         return groupInterval;
     }
 
+    /** 是否收敛（JavaBean 访问器）。 */
     public Boolean getConverge() {
         return converge;
     }
 
+    /** 收敛聚类维度（JavaBean 访问器）。 */
     public List<String> getConvergeBy() {
         return convergeBy;
     }
 
+    /** 收敛窗口（JavaBean 访问器）。 */
     public String getConvergeWindow() {
         return convergeWindow;
     }
 
+    /** 摘要明细条数（JavaBean 访问器）。 */
     public int getHeadCount() {
         return headCount;
     }
 
+    /** 按全部字段值比较分组配置。 */
     @Override
     public boolean equals(Object other) {
         if (!(other instanceof GroupingConfig c)) {
@@ -148,6 +186,7 @@ public class GroupingConfig {
                 && java.util.Objects.equals(convergeWindow, c.convergeWindow);
     }
 
+    /** 按全部字段值计算哈希，与 {@link #equals(Object)} 保持一致。 */
     @Override
     public int hashCode() {
         return java.util.Objects.hash(enabled, groupBy, groupWait, groupInterval, converge,

@@ -14,27 +14,38 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
+/** 登录、登出与当前用户信息接口。 */
 @RestController
 public class AuthController {
 
+    /** 认证服务。 */
     private final AuthService auth;
+    /** 审计存储（可选注入，用于记录登录结果）。 */
     private AuditStore audit;
+    /** 多用户存储（可选注入，用于读取资产范围标签键）。 */
     private AuthStore users;
 
+    /** 注入认证服务。 */
     public AuthController(AuthService auth) {
         this.auth = auth;
     }
 
+    /** 可选注入审计存储。 */
     @Autowired(required = false)
     public void setAudit(AuditStore audit) {
         this.audit = audit;
     }
 
+    /** 可选注入用户存储。 */
     @Autowired(required = false)
     public void setUsers(AuthStore users) {
         this.users = users;
     }
 
+    /**
+     * 登录：认证未启用时直接返回空 token；成功则签发 24 小时有效令牌，
+     * 同时写入 HttpOnly Cookie 并记录登录审计。
+     */
     @PostMapping("/api/v1/login")
     public ResponseEntity<Map<String, Object>> login(@RequestBody LoginRequest req,
                                                      jakarta.servlet.http.HttpServletRequest request) {
@@ -58,12 +69,14 @@ public class AuthController {
         return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE, cookie.toString()).body(body);
     }
 
+    /** 登出：通过过期 Cookie 清除浏览器端令牌（无状态令牌无需服务端存储）。 */
     @PostMapping("/api/v1/logout")
     public ResponseEntity<Map<String, String>> logout() {
         ResponseCookie cookie = ResponseCookie.from("yingzhao_token", "").path("/").maxAge(0).build();
         return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE, cookie.toString()).body(Map.of("ok", "true"));
     }
 
+    /** 返回当前登录用户的基本信息、权限与数据范围；未登录返回 401。 */
     @GetMapping("/api/v1/auth/me")
     public ResponseEntity<Map<String, Object>> me(
             @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal p) {
@@ -81,6 +94,7 @@ public class AuthController {
         return ResponseEntity.ok(body);
     }
 
+    /** 修改当前用户的显示名（长度上限 64 字符）。 */
     @PutMapping("/api/v1/auth/me")
     public ResponseEntity<?> updateMe(@RequestBody UpdateMeRequest req,
                                       @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal p) {
@@ -100,12 +114,15 @@ public class AuthController {
         return ResponseEntity.ok(Map.of("ok", "true", "displayName", req.displayName().trim()));
     }
 
+    /** 修改个人资料请求体。 */
     public record UpdateMeRequest(String displayName) {
     }
 
+    /** 登录请求体（用户名 + 密码）。 */
     public record LoginRequest(String username, String password) {
     }
 
+    /** 记录登录成功/失败审计事件；审计失败不阻断登录流程。 */
     private void record(jakarta.servlet.http.HttpServletRequest request, String username,
                         boolean succeeded, int status, String detail) {
         if (audit == null) {

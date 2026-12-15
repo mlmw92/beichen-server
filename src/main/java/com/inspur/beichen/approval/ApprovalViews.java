@@ -6,9 +6,11 @@ import java.util.Map;
 /** 审批单对外形状，统一给列表、详情与 202 响应使用。 */
 public final class ApprovalViews {
 
+    /** 工具类，禁止实例化。 */
     private ApprovalViews() {
     }
 
+    /** 构造审批单对外视图；超时的 pending 显示为 expired，并附带 mine 标记。 */
     public static Map<String, Object> view(ApprovalRequest req, String currentUser, long now) {
         Map<String, Object> out = new LinkedHashMap<>();
         String state = req.state;

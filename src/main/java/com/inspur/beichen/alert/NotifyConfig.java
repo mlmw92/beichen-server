@@ -11,45 +11,76 @@ import java.util.List;
  */
 public class NotifyConfig {
 
+    /** 邮件通知配置。 */
     public Email email = new Email();
+    /** Webhook 通知配置。 */
     public Webhook webhook = new Webhook();
+    /** 钉钉机器人通知配置。 */
     public DingTalk dingtalk = new DingTalk();
+    /** 飞书机器人通知配置。 */
     public Feishu feishu = new Feishu();
+    /** 企业微信机器人通知配置。 */
     public WeCom wecom = new WeCom();
 
+    /** 邮件渠道配置。 */
     public static class Email {
+        /** 是否启用邮件通知。 */
         public boolean enabled;
+        /** SMTP 服务器地址。 */
         public String smtpHost = "";
+        /** SMTP 端口，默认 587。 */
         public int smtpPort = 587;
+        /** SMTP 登录用户名。 */
         public String username = "";
+        /** SMTP 登录密码（脱敏视图不返回）。 */
         public String password = "";
+        /** 发件人地址。 */
         public String from = "";
+        /** 收件人地址列表。 */
         public List<String> to = new ArrayList<>();
+        /** 是否使用隐式 TLS（SMTPS）。 */
         public boolean useTLS;
+        /** 是否使用 STARTTLS 升级明文连接，默认开启。 */
         public boolean useStartTLS = true;
     }
 
+    /** 通用 Webhook 渠道配置。 */
     public static class Webhook {
+        /** 是否启用 Webhook 通知。 */
         public boolean enabled;
+        /** 接收通知的 Webhook 地址列表。 */
         public List<String> urls = new ArrayList<>();
     }
 
+    /** 钉钉机器人渠道配置。 */
     public static class DingTalk {
+        /** 是否启用钉钉通知。 */
         public boolean enabled;
+        /** 机器人 Webhook 地址列表。 */
         public List<String> urls = new ArrayList<>();
+        /** 加签密钥（脱敏视图不返回）。 */
         public String secret = "";
+        /** @ 指定手机号的列表。 */
         public List<String> atMobiles = new ArrayList<>();
     }
 
+    /** 飞书机器人渠道配置。 */
     public static class Feishu {
+        /** 是否启用飞书通知。 */
         public boolean enabled;
+        /** 机器人 Webhook 地址列表。 */
         public List<String> urls = new ArrayList<>();
+        /** 签名校验密钥（脱敏视图不返回）。 */
         public String secret = "";
     }
 
+    /** 企业微信机器人渠道配置。 */
     public static class WeCom {
+        /** 是否启用企业微信通知。 */
         public boolean enabled;
+        /** 机器人 Webhook 地址列表。 */
         public List<String> urls = new ArrayList<>();
+        /** @ 指定成员的列表。 */
         public List<String> mentionedList = new ArrayList<>();
     }
 
@@ -126,10 +157,12 @@ public class NotifyConfig {
         return c;
     }
 
+    /** null 转空字符串。 */
     private static String nz(String value) {
         return value == null ? "" : value;
     }
 
+    /** null 转空列表，并返回副本避免共享可变集合。 */
     private static List<String> nzList(List<String> value) {
         return value == null ? new ArrayList<>() : new ArrayList<>(value);
     }

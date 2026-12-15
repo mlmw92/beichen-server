@@ -16,42 +16,62 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.regex.Pattern;
 
+/**
+ * VictoriaLogs 客户端：日志写入（jsonline）、LogsQL 查询、来源与字段目录探测。
+ * 将检索条件下推为 LogsQL 表达式，并将查询结果解析为统一命中结构。
+ */
 public class VictoriaLogsClient {
 
+    /** 日志后端不可用（未启用、网络错误或 5xx），调用方通常映射为 502/503。 */
     public static class BackendUnavailableException extends RuntimeException {
+        /** 构造异常，携带String、Throwable。 */
         public BackendUnavailableException(String message, Throwable cause) {
             super(message, cause);
         }
 
+        /** 构造异常，携带String。 */
         public BackendUnavailableException(String message) {
             super(message);
         }
     }
 
+    /** 请求被日志后端拒绝（参数非法或 4xx），调用方通常映射为 400。 */
     public static class BadRequestException extends RuntimeException {
+        /** 构造异常，携带String。 */
         public BadRequestException(String message) {
             super(message);
         }
     }
 
+    /** JSON 序列化/解析器。 */
     private static final ObjectMapper OM = new ObjectMapper();
+    /** 可直接作为字段名写入 LogsQL 的简单标识符规则。 */
     private static final Pattern SIMPLE_FIELD = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
 
     /** 协议保留字段：日志正文解析出的同名业务字段必须丢弃，与 Go 版 vlReservedFields 对齐。 */
+    /** 日志正文提取时需丢弃的协议保留字段名集合。 */
     private static final Set<String> RESERVED_FIELDS = Set.of(
             "_time", "_msg", "_stream", "_stream_id",
             "node", "source", "pattern",
             "k8s_namespace", "k8s_pod", "k8s_container");
 
+    /** 目录探测默认时间窗口（最近 7 天）。 */
     private static final String CATALOG_WINDOW = "_time:7d";
+    /** 目录探测结果上限。 */
     private static final int CATALOG_LIMIT = 500;
 
+    /** VictoriaLogs 地址（已去除末尾斜杠）。 */
     private final String addr;
+    /** 写入超时。 */
     private final Duration writeTimeout;
+    /** 查询超时。 */
     private final Duration queryTimeout;
+    /** 写入用 HTTP 客户端。 */
     private final HttpClient writeClient;
+    /** 查询用 HTTP 客户端。 */
     private final HttpClient queryClient;
 
+    /** 创建 VictoriaLogsClient 实例，接收LegacyConfig.LogVictoriaLogs。 */
     public VictoriaLogsClient(LegacyConfig.LogVictoriaLogs cfg) {
         this.addr = cfg.addr() == null ? "" : cfg.addr().replaceAll("/+$", "");
         this.writeTimeout = Duration.ofSeconds(Math.max(1, cfg.writeTimeout()));
@@ -62,10 +82,15 @@ public class VictoriaLogsClient {
                 .connectTimeout(Duration.ofSeconds(5)).build();
     }
 
+    /** 是否已配置后端地址（集中日志启用）。 */
     public boolean enabled() {
         return !addr.isBlank();
     }
 
+    /**
+     * 批量写入日志：校验来源/容器身份/节点与行数，将每行转为 jsonline（补充时间、节点、来源、
+     * 容器身份与正文提取字段，丢弃协议保留字段），再 POST 到 VictoriaLogs。
+     */
     public LogHit.AppendResult append(LogBatch b) {
         if (!enabled()) {
             throw new BackendUnavailableException("集中日志未启用");
@@ -148,6 +173,10 @@ public class VictoriaLogsClient {
         }
     }
 
+    /**
+     * 检索日志：校验正则，将条件转为 LogsQL 并分页查询（多取 1 条判断截断），
+     * 结果按时间倒序返回；截断时生成下一页游标。
+     */
     public LogHit.Result query(LogQuery q, int skip) {
         if (!enabled()) {
             throw new BackendUnavailableException("集中日志未启用");
@@ -197,6 +226,7 @@ public class VictoriaLogsClient {
         }
     }
 
+    /** 返回日志后端能力声明与存储探测结果（用于前端展示后端信息）。 */
     public Map<String, Object> backendInfo() {
         Map<String, Object> capabilities = new LinkedHashMap<>();
         capabilities.put("fullTextIndex", enabled());
@@ -320,6 +350,7 @@ public class VictoriaLogsClient {
         }
     }
 
+    /** 解码分页游标（Base64URL("vl:<skip>")）；空游标返回 0，非法抛出 BadRequestException。 */
     public static int decodeCursor(String cursor) {
         if (cursor == null || cursor.isBlank()) {
             return 0;
@@ -334,11 +365,13 @@ public class VictoriaLogsClient {
         throw new BadRequestException("cursor 非法");
     }
 
+    /** 编码分页游标。 */
     private static String encodeCursor(int skip) {
         return Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(("vl:" + skip).getBytes(StandardCharsets.UTF_8));
     }
 
+    /** 解析 jsonline 响应体为命中列表，跳过无法解析或缺少时间的行。 */
     private static List<LogHit> parseLines(String body) {
         List<LogHit> out = new ArrayList<>();
         for (String line : body.split("\n")) {
@@ -372,6 +405,7 @@ public class VictoriaLogsClient {
         return out;
     }
 
+    /** 解析时间字段：支持数值时间戳（自动识别秒/毫秒/微秒/纳秒）、ISO-8601 与带偏移时间字符串。 */
     private static Long parseTime(JsonNode node) {
         if (node == null || node.isNull()) return null;
         if (node.isNumber()) {
@@ -394,6 +428,7 @@ public class VictoriaLogsClient {
         }
     }
 
+    /** 按数量级推断 Unix 时间戳单位并转换为毫秒。 */
     private static long unixToMillis(double v) {
         if (v >= 1e17) return (long) (v / 1e6);
         if (v >= 1e14) return (long) (v / 1e3);
@@ -401,11 +436,13 @@ public class VictoriaLogsClient {
         return (long) (v * 1e3);
     }
 
+    /** 读取 JSON 字段文本，缺失或 null 返回空串。 */
     private static String text(JsonNode obj, String key) {
         JsonNode n = obj.get(key);
         return n == null || n.isNull() ? "" : n.asText("");
     }
 
+    /** 将检索条件拼成 LogsQL：关键词转义为正则字面量，节点/来源/容器/字段过滤以 AND 组合。 */
     private static String buildLogsQL(LogQuery q) {
         List<String> parts = new ArrayList<>();
         if (q.regex != null && !q.regex.isEmpty()) {
@@ -444,20 +481,24 @@ public class VictoriaLogsClient {
         return String.join(" AND ", wrapped);
     }
 
+    /** LogsQL 字符串字面量转义。 */
     private static String quote(String s) {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
+    /** 将值列表拼成 LogsQL 逗号分隔的字面量列表。 */
     private static String valueList(List<String> values) {
         List<String> out = new ArrayList<>();
         for (String v : values) out.add(quote(v));
         return String.join(",", out);
     }
 
+    /** 简单标识符直接输出，否则加引号作为字段名。 */
     private static String fieldName(String name) {
         return SIMPLE_FIELD.matcher(name).matches() ? name : quote(name);
     }
 
+    /** 将普通关键词转义为正则字面量（转义正则元字符与控制字符）。 */
     private static String regexQuoteLiteral(String s) {
         StringBuilder sb = new StringBuilder();
         for (char c : s.toCharArray()) {
@@ -474,10 +515,12 @@ public class VictoriaLogsClient {
         return sb.toString();
     }
 
+    /** URL 编码。 */
     private static String enc(String s) {
         return URLEncoder.encode(s, StandardCharsets.UTF_8);
     }
 
+    /** 截断响应正文用于错误信息。 */
     private static String snippet(String s) {
         if (s == null) return "";
         return s.length() > 200 ? s.substring(0, 200) : s;

@@ -15,18 +15,22 @@ import java.util.Map;
 @RestController
 public class PipelineController {
 
+    /** 管道配置存储。 */
     private final PipelineStore store;
 
+    /** 创建 PipelineController 实例，接收PipelineStore。 */
     public PipelineController(PipelineStore store) {
         this.store = store;
     }
 
+    /** 读取管道配置。 */
     @GetMapping("/api/v1/alert-pipeline")
     @RequirePermission("alerts:read")
     public ResponseEntity<?> get() {
         return ResponseEntity.ok(store.get());
     }
 
+    /** 校验并保存管道配置（校验失败返回 400）。 */
     @PutMapping("/api/v1/alert-pipeline")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> put(@RequestBody(required = false) PipelineConfig body) {
@@ -38,6 +42,7 @@ public class PipelineController {
         return ResponseEntity.ok(Map.of("status", "ok", "config", store.get()));
     }
 
+    /** 试算管道：可带待保存配置与自定义事件，返回处理后的事件、标签与渲染消息。 */
     @PostMapping("/api/v1/alert-pipeline/preview")
     @RequirePermission("alerts:read")
     public ResponseEntity<?> preview(@RequestBody(required = false) PipelinePreviewRequest body) {
@@ -60,6 +65,7 @@ public class PipelineController {
         return ResponseEntity.ok(result);
     }
 
+    /** 构造用于试算的示例告警事件。 */
     private static AlertEvent sampleEvent() {
         return AlertEvent.builder()
                 .id("preview-1")

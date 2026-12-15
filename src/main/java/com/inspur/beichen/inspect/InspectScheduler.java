@@ -26,26 +26,39 @@ import java.util.function.LongSupplier;
  */
 public class InspectScheduler {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(InspectScheduler.class);
 
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "inspect_schedule";
+    /** 定时触发的操作者标识。 */
     public static final String SCHEDULE_ACTOR = "schedule";
 
+    /** 调度检查间隔（毫秒）。 */
     private static final long TICK_MS = 60_000;
 
+    /** 巡检服务。 */
     private final InspectService service;
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** 按用户名解析当前主体。 */
     private final Function<String, Optional<AuthPrincipal>> resolve;
+    /** 时钟。 */
     private final LongSupplier now;
+    /** YAML 序列化器。 */
     private final YAMLMapper yaml = YAMLMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
             .build();
 
+    /** 当前配置（热更新）。 */
     private volatile InspectScheduleConfig config = new InspectScheduleConfig();
+    /** 并发保护锁。 */
     private final Object lock = new Object();
+    /** 是否正在执行巡检（防止重入）。 */
     private boolean running;
 
+    /** 构造器，注入巡检服务、配置文档存储、身份解析器与时钟，并加载已保存的调度配置。 */
     public InspectScheduler(InspectService service, ConfigDocumentStore documents,
                             Function<String, Optional<AuthPrincipal>> resolve, LongSupplier now) {
         this.service = service;
@@ -56,6 +69,7 @@ public class InspectScheduler {
         load();
     }
 
+    /** 加载持久化配置（失败时保留默认值）。 */
     private void load() {
         byte[] data;
         try {
@@ -78,6 +92,7 @@ public class InspectScheduler {
         }
     }
 
+    /** 返回当前配置。 */
     public InspectScheduleConfig config() {
         return config;
     }
@@ -127,6 +142,7 @@ public class InspectScheduler {
         config = next;
     }
 
+    /** 返回调度现状（配置、上次运行摘要、下次预计执行时间）。 */
     public InspectScheduleStatus status() {
         InspectScheduleConfig cfg = config;
         InspectScheduleRun last = null;
@@ -209,10 +225,12 @@ public class InspectScheduler {
         runNow("", false);
     }
 
+    /** 构造带错误信息且未产生巡检记录的失败结果。 */
     private static InspectScheduleRun fail(InspectScheduleRun base, String error) {
         return new InspectScheduleRun(base.at(), 0, error, base.manual(), base.actor(), 0, 0, false);
     }
 
+    /** 记录本轮运行状态并尝试落盘（落盘失败不影响返回结果）。 */
     private InspectScheduleRun record(InspectScheduleRun run) {
         synchronized (lock) {
             config.lastRunAt = run.at();
@@ -231,6 +249,7 @@ public class InspectScheduler {
         return run;
     }
 
+    /** 序列化配置并写入配置文档。 */
     private void write(InspectScheduleConfig cfg) {
         try {
             persister.save(yaml.writeValueAsBytes(cfg), "system");
@@ -239,6 +258,7 @@ public class InspectScheduler {
         }
     }
 
+    /** 尝试获取执行权（已在执行返回 false）。 */
     private boolean begin() {
         synchronized (lock) {
             if (running) {
@@ -249,12 +269,14 @@ public class InspectScheduler {
         }
     }
 
+    /** 释放执行权。 */
     private void end() {
         synchronized (lock) {
             running = false;
         }
     }
 
+    /** 判断字符串是否为 null 或空白。 */
     private static boolean isBlank(String v) {
         return v == null || v.isBlank();
     }

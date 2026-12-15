@@ -15,10 +15,15 @@ import java.util.function.Consumer;
  */
 public class Grouper {
 
+    /** 单个分组桶：保存尚未冲刷的事件与首次/上次冲刷时间。 */
     private static final class Bucket {
+        /** 等待冲刷的事件。 */
         final List<AlertEvent> pending = new ArrayList<>();
+        /** 本代分组的创建时间（用于收敛窗口判断）。 */
         long firstAt;
+        /** 上次冲刷（或创建）时间，用于计算 groupWait/groupInterval。 */
         long lastFlushAt;
+        /** 是否已经冲刷过一次（决定使用 groupWait 还是 groupInterval）。 */
         boolean everFlushed;
 
         Bucket(long now) {
@@ -27,15 +32,31 @@ public class Grouper {
         }
     }
 
+    /** 分组维度标签键。 */
     private final List<String> by;
+    /** 首次分组等待时长（毫秒）。 */
     private final long waitMs;
+    /** 后续汇总间隔（毫秒）。 */
     private final long intervalMs;
+    /** 到期分组事件的回调。 */
     private final Consumer<List<AlertEvent>> flush;
+    /** 分组键到桶的映射，保持插入顺序。 */
     private final Map<String, Bucket> groups = new LinkedHashMap<>();
+    /** 是否开启收敛。 */
     private boolean converge;
+    /** 收敛聚类维度。 */
     private List<String> convergeBy = List.of();
+    /** 收敛窗口（毫秒），超过后旧代立即发出。 */
     private long windowMs;
 
+    /**
+     * 构造分组器。
+     *
+     * @param by         分组维度键，空时默认按 name 分组
+     * @param waitMs     首次等待时长，非正数时默认 30 秒
+     * @param intervalMs 后续汇总间隔，非正数时默认 5 分钟
+     * @param flush      冲刷回调，可为 null（仅保留分组不输出）
+     */
     public Grouper(List<String> by, long waitMs, long intervalMs,
                    Consumer<List<AlertEvent>> flush) {
         this.by = by == null || by.isEmpty() ? List.of("name") : List.copyOf(by);
@@ -44,6 +65,13 @@ public class Grouper {
         this.flush = flush;
     }
 
+    /**
+     * 配置收敛模式。
+     *
+     * @param enabled    是否开启收敛
+     * @param convergeBy 收敛聚类维度，空时默认 rule + severity
+     * @param windowMs   收敛窗口，非正数时默认 10 分钟
+     */
     public void setConverge(boolean enabled, List<String> convergeBy, long windowMs) {
         this.converge = enabled;
         this.convergeBy = convergeBy == null || convergeBy.isEmpty()
@@ -72,6 +100,12 @@ public class Grouper {
         return b.toString();
     }
 
+    /**
+     * 把事件加入对应分组桶；若桶已超过收敛窗口则先把旧代发出再重新计时。
+     *
+     * @param event 告警事件
+     * @param now   当前时间戳（毫秒）
+     */
     public void add(AlertEvent event, long now) {
         String key = clusterKey(event);
         Bucket bucket = groups.get(key);
@@ -119,6 +153,7 @@ public class Grouper {
         return count;
     }
 
+    /** 通过回调发出事件副本；空列表或回调为空时忽略。 */
     private void emit(List<AlertEvent> events) {
         if (events.isEmpty() || flush == null) {
             return;

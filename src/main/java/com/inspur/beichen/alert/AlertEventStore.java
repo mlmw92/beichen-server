@@ -28,12 +28,22 @@ public class AlertEventStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(AlertEventStore.class);
 
+    /** 告警事件在时序库中的指标名。 */
     public static final String METRIC = "monitor_alert";
+    /** 查询历史事件时向时序库回看的窗口（720 小时 = 30 天）。 */
     private static final Duration LOOKBACK = Duration.ofHours(720);
 
+    /** 时序库写入客户端。 */
     private final RemoteWriteClient writer;
+    /** 时序库查询客户端。 */
     private final VmQueryClient vm;
 
+    /**
+     * 构造事件存储。
+     *
+     * @param writer 时序库写入客户端
+     * @param vm     时序库查询客户端
+     */
     public AlertEventStore(RemoteWriteClient writer, VmQueryClient vm) {
         this.writer = writer;
         this.vm = vm;
@@ -54,6 +64,7 @@ public class AlertEventStore {
         }
     }
 
+    /** 把事件转换为时序库标签集合；message 中的换行会被压成空格。 */
     static Map<String, String> labels(AlertEvent e) {
         Map<String, String> labels = new LinkedHashMap<>();
         labels.put("rule", e.ruleId());
@@ -87,6 +98,7 @@ public class AlertEventStore {
         return labels;
     }
 
+    /** 阈值格式化：整数值去掉小数点，非整数保留原样。 */
     private static String formatNumber(double v) {
         if (v == Math.rint(v) && !Double.isInfinite(v)) {
             return String.valueOf((long) v);
@@ -113,6 +125,7 @@ public class AlertEventStore {
         return out;
     }
 
+    /** 查询回看窗口内的全部事件序列；查询失败记录告警并返回空列表。 */
     private List<Series> load() {
         try {
             return vm.queryLookback("system", METRIC, Map.of(), LOOKBACK);
@@ -122,6 +135,10 @@ public class AlertEventStore {
         }
     }
 
+    /**
+     * 对同一 rule|node|instance 只保留最新一条事件：
+     * 时间更晚者胜出；时间相同则 suppressed 优先，保证抑制状态可见。
+     */
     private static List<AlertEvent> latestPerKey(List<Series> series) {
         Map<String, AlertEvent> latest = new LinkedHashMap<>();
         Set<String> order = new LinkedHashSet<>();
@@ -150,6 +167,7 @@ public class AlertEventStore {
         return out;
     }
 
+    /** 取序列中时间戳最大的点，序列无点时返回 null。 */
     private static Point latestPoint(Series s) {
         Point best = null;
         if (s.points() == null) {

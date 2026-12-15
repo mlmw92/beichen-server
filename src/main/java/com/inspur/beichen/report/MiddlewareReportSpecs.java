@@ -6,6 +6,17 @@ import java.util.Map;
 /** 报告侧内置的 15 类中间件指标规格（与英招 mwreg/builtin.go 对齐，类型键统一用 k8s）。 */
 public final class MiddlewareReportSpecs {
 
+    /**
+     * 单类中间件的报告指标规格。
+     *
+     * @param key               中间件类型键
+     * @param upMetric          存活指标名
+     * @param upLabels          存活指标标签过滤条件
+     * @param connMetric        连接数指标名（无则为 null）
+     * @param keyMetrics        关键指标名列表
+     * @param throughputMetric  吞吐量指标名（无则为 null）
+     * @param presenceUp        是否以指标存在即视为存活（如 docker）
+     */
     public record Spec(String key, String upMetric, Map<String, String> upLabels,
                        String connMetric, List<String> keyMetrics,
                        String throughputMetric, boolean presenceUp) {
@@ -60,9 +71,11 @@ public final class MiddlewareReportSpecs {
                     "zookeeper_alive_connections", "zookeeper_znode_count",
                     "zookeeper_followers", "zookeeper_synced_followers"));
 
+    /** 工具类，禁止实例化。 */
     private MiddlewareReportSpecs() {
     }
 
+    /** 构造无标签过滤、非 presenceUp 模式的规格。 */
     private static Spec spec(String key, String upMetric, String connMetric, String throughput,
                              String... keyMetrics) {
         return new Spec(key, upMetric, Map.of(), connMetric, List.of(keyMetrics), throughput, false);

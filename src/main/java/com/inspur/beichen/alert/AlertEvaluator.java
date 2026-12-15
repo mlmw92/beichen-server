@@ -39,15 +39,20 @@ import java.util.function.LongSupplier;
 public class AlertEvaluator {
 
     private static final Logger LOG = LoggerFactory.getLogger(AlertEvaluator.class);
+    /** 事件 ID 自增序号，与纳秒时间戳组合保证进程内唯一。 */
     private static final AtomicLong EVENT_SEQ = new AtomicLong();
+    /** 消息中时间戳的展示格式。 */
     private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 单轮 PromQL 规则最多评估的序列数，防止一条宽表达式拖垮整轮评估。 */
     static final int MAX_PROMQL_SERIES = 200;
     /** 存活指标的样本新鲜窗口（约 6 个采集周期）；窗口外的陈旧样本不参与判定。 */
     static final long FRESH_SAMPLE_WINDOW_MS = 90_000;
 
+    /** 单个告警实例（规则 × 节点 × 实例）的评估状态。 */
     private static final class State {
+        /** 条件首次满足的时间戳（0 表示当前不满足）。 */
         long aboveSince;
+        /** 是否处于 firing 状态。 */
         boolean firing;
         /** 首次触发时间，用于升级计时。 */
         long firedAt;
@@ -55,35 +60,57 @@ public class AlertEvaluator {
         boolean escalated;
         /** 上次升级/重复提醒时间。 */
         long lastRepeat;
+        /** 最近一次评估使用的规则（规则停用时用于生成恢复事件）。 */
         AlertRule rule;
         /** 主从切换规则：上次评估记录的 role 标签。 */
         String lastRole;
     }
 
+    /** 某节点某指标的实例样本。 */
     private record Sample(String instance, double value) {
     }
 
+    /** 中间件实例的角色样本。 */
     private record RoleSample(String instance, String role, String group, String topology,
                               double value) {
     }
 
+    /**
+     * MySQL GR 元数据。
+     *
+     * @param modes  实例 -> 是否单主模式
+     * @param views  实例 -> 组视图成员列表
+     * @param states 实例 -> (成员 -> 状态文本)
+     */
     private record GrMeta(Map<String, Boolean> modes, Map<String, List<String>> views,
                           Map<String, Map<String, String>> states) {
     }
 
+    /** 规则存储。 */
     private final RuleStore rules;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** 时序库查询客户端。 */
     private final VmQueryClient vm;
+    /** 告警事件存储。 */
     private final AlertEventStore events;
+    /** 时钟源。 */
     private final LongSupplier clock;
+    /** 各告警实例的评估状态表，键 ruleId|node|instance。 */
     private final Map<String, State> states = new HashMap<>();
     /** 安全事件去重：rule|node|eventId 已按该规则处理过。 */
     private final Map<String, Long> securityRuleEvents = new HashMap<>();
+    /** 安全事件上报队列（可选）。 */
     private SecurityEventQueue securityEvents;
+    /** 维护窗口存储（可选）。 */
     private MaintenanceStore maintenance;
+    /** 抑制规则存储（可选）。 */
     private InhibitStore inhibit;
+    /** 分组配置存储（可选）。 */
     private GroupingStore grouping;
+    /** 当前分组器；未启用分组时为 null。 */
     private Grouper grouper;
+    /** 上次构建分组器时的配置快照，用于判断配置是否变化。 */
     private GroupingConfig lastGroupingConfig;
     /** 分组批次通知监听器；装配时指向通知派发器。 */
     private Consumer<List<AlertEvent>> groupListener = events -> {
@@ -96,9 +123,13 @@ public class AlertEvaluator {
     private Consumer<AlertEvent> eventListener = event -> {
     };
 
+    /** 活跃 firing 事件的索引项。 */
     private static final class FiringEntry {
+        /** 当前事件（可能被抑制状态改写）。 */
         AlertEvent event;
+        /** 是否被抑制规则抑制。 */
         boolean suppressed;
+        /** 抑制来源说明。 */
         String suppressedBy;
 
         FiringEntry(AlertEvent event) {
@@ -106,6 +137,15 @@ public class AlertEvaluator {
         }
     }
 
+    /**
+     * 构造评估器并从持久化事件恢复活跃状态。
+     *
+     * @param rules  规则存储
+     * @param nodes  节点注册表
+     * @param vm     时序库查询客户端
+     * @param events 事件存储，可为 null
+     * @param clock  时钟源
+     */
     public AlertEvaluator(RuleStore rules, NodeRegistry nodes, VmQueryClient vm,
                               AlertEventStore events, LongSupplier clock) {
         this.rules = rules;
@@ -289,6 +329,7 @@ public class AlertEvaluator {
         pending.clear();
     }
 
+    /** 生成 firing 索引键：ruleId|node|instance。 */
     private static String firingKey(AlertEvent e) {
         return e.ruleId() + "|" + e.node() + "|" + e.instance();
     }
@@ -317,6 +358,7 @@ public class AlertEvaluator {
         return null;
     }
 
+    /** 把事件转换为抑制规则匹配用的标签集合。 */
     private static Map<String, String> alertLabels(AlertEvent e) {
         Map<String, String> labels = new LinkedHashMap<>();
         labels.put("name", e.ruleName());
@@ -329,6 +371,7 @@ public class AlertEvaluator {
         return labels;
     }
 
+    /** 比较两个标签集合在指定键上的值是否全部相等。 */
     private static boolean equalLabels(Map<String, String> a, List<String> keys, Map<String, String> b) {
         for (String key : keys) {
             if (!java.util.Objects.equals(a.get(key), b.get(key))) {
@@ -389,6 +432,7 @@ public class AlertEvaluator {
         }
     }
 
+    /** 构造升级或重复提醒事件；级别与渠道优先取升级策略配置。 */
     private AlertEvent escalationEvent(AlertRule rule, Node node, String instance, double value,
                                        long now, String prefix) {
         Escalation esc = rule.escalation();
@@ -759,6 +803,7 @@ public class AlertEvaluator {
         return emitted;
     }
 
+    /** 按主机名查询节点，不存在返回 null。 */
     private Node nodeByName(String hostname) {
         return nodes.get(hostname).orElse(null);
     }
@@ -866,6 +911,7 @@ public class AlertEvaluator {
         return new GrMeta(modes, views, states);
     }
 
+    /** 返回点列表中时间戳最新的点，无点或 null 时返回 null。 */
     private static Point newestPoint(List<Point> points) {
         Point latest = null;
         if (points != null) {
@@ -878,6 +924,7 @@ public class AlertEvaluator {
         return latest;
     }
 
+    /** 把 GR 成员状态数值映射为 ONLINE/RECOVERING/OFFLINE。 */
     private static String grStateText(double value) {
         if (value >= 0.75) {
             return "ONLINE";
@@ -961,6 +1008,7 @@ public class AlertEvaluator {
                 || "closed".equals(result));
     }
 
+    /** 安全事件类别中文名，未知类别原样返回。 */
     static String securityCategoryName(String category) {
         if (category == null) {
             return "";
@@ -1108,6 +1156,7 @@ public class AlertEvaluator {
         return emitted;
     }
 
+    /** 构造 firing 状态事件。 */
     private AlertEvent fireEvent(AlertRule rule, Node node, String instance, double value,
                                  long now, String message) {
         return AlertEvent.builder()
@@ -1130,6 +1179,7 @@ public class AlertEvaluator {
                 .build();
     }
 
+    /** 构造 resolved 状态事件。 */
     private AlertEvent resolveEvent(AlertRule rule, Node node, String instance, double value,
                                     long now, String message) {
         return AlertEvent.builder()
@@ -1152,6 +1202,7 @@ public class AlertEvaluator {
                 .build();
     }
 
+    /** 查询节点某指标的即时值，按实例返回最新样本；查询失败返回空列表。 */
     private List<Sample> latestSamples(String node, String metric) {
         List<Series> series;
         try {
@@ -1241,6 +1292,7 @@ public class AlertEvaluator {
         return new ArrayList<>(best.values());
     }
 
+    /** 角色中文展示文本。 */
     static String roleText(String role) {
         return switch (role) {
             case "PRIMARY", "primary", "master" -> "主库(PRIMARY)";
@@ -1249,6 +1301,7 @@ public class AlertEvaluator {
         };
     }
 
+    /** 实例展示文本，空实例显示为 (默认)。 */
     static String instanceLabel(String instance) {
         return instance == null || instance.isEmpty() ? "(默认)" : instance;
     }
@@ -1283,15 +1336,18 @@ public class AlertEvaluator {
         return sb.toString();
     }
 
+    /** 序列 ID 展示文本，空 ID 显示为 (全局)。 */
     static String displaySeriesId(String id) {
         return id == null || id.isEmpty() ? "(全局)" : id;
     }
 
+    /** 生成 PromQL 规则触发消息。 */
     static String promQLMessage(AlertRule rule, String id, double value) {
         return "PromQL 规则「" + rule.name() + "」命中：" + displaySeriesId(id)
                 + " = " + formatFloat(value);
     }
 
+    /** 毫秒时间戳格式化为可读时间，非正数返回「未知」。 */
     static String formatTs(long millis) {
         if (millis <= 0) {
             return "未知";
@@ -1300,10 +1356,12 @@ public class AlertEvaluator {
                 .format(TS_FORMAT);
     }
 
+    /** 判断节点分组是否满足规则的分组条件（规则未指定分组时视为匹配）。 */
     private static boolean matchesGroup(String ruleGroup, String nodeGroup) {
         return ruleGroup == null || ruleGroup.isEmpty() || ruleGroup.equals(nodeGroup);
     }
 
+    /** 判断节点是否满足规则的节点范围（scope=specified 时需在 nodes 列表中）。 */
     private static boolean matchesScope(AlertRule rule, String node) {
         if (!"specified".equals(rule.scope())) {
             return true;
@@ -1311,6 +1369,7 @@ public class AlertEvaluator {
         return rule.nodes() != null && rule.nodes().contains(node);
     }
 
+    /** 按运算符比较两个数值，未知运算符返回 false。 */
     static boolean compare(String op, double left, double right) {
         return switch (op) {
             case ">" -> left > right;
@@ -1323,16 +1382,19 @@ public class AlertEvaluator {
         };
     }
 
+    /** 事件中展示的条件指标：PromQL 规则用表达式，其余用指标名。 */
     static String conditionMetric(AlertRule rule) {
         return "promql".equals(rule.type()) ? rule.expr() : rule.metric();
     }
 
+    /** 生成阈值规则的触发消息。 */
     static String triggerMessage(AlertRule rule, String node, double value) {
         return "节点 " + node + " 指标 " + conditionMetric(rule) + " = " + formatFloat(value)
                 + " " + rule.operator() + " 阈值 " + formatFloat(rule.threshold())
                 + "（规则：" + rule.name() + "）";
     }
 
+    /** 数值格式化为两位小数（固定 Locale）。 */
     static String formatFloat(double value) {
         return String.format(Locale.ROOT, "%.2f", value);
     }
@@ -1378,6 +1440,14 @@ public class AlertEvaluator {
         return any ? (long) millis : Long.MAX_VALUE / 4;
     }
 
+    /**
+     * 判断当前时间是否落在任一静默时段内。
+     * 支持跨零点时段（如 22:00-06:00）；时段按本地时区计算，days 为空表示每天生效。
+     *
+     * @param periods 静默时段配置列表，可为空
+     * @param nowMillis 当前时间戳（毫秒）
+     * @return 处于静默时段返回 true
+     */
     static boolean inQuietPeriod(List<QuietPeriod> periods, long nowMillis) {
         if (periods == null || periods.isEmpty()) {
             return false;
@@ -1405,6 +1475,7 @@ public class AlertEvaluator {
         return false;
     }
 
+    /** 把 "HH:MM" 解析为当日分钟数，非法格式返回 -1。 */
     private static int parseHHMM(String value) {
         if (value == null || value.length() != 5 || value.charAt(2) != ':') {
             return -1;
@@ -1422,6 +1493,7 @@ public class AlertEvaluator {
         return h * 60 + m;
     }
 
+    /** 生成进程内唯一的事件 ID。 */
     static String genEventId() {
         return "e-" + Long.toString(System.nanoTime(), 36) + "-"
                 + Long.toString(EVENT_SEQ.incrementAndGet(), 36);

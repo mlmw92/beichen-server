@@ -24,46 +24,70 @@ import java.util.function.LongSupplier;
  */
 public class DefenseStore {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(DefenseStore.class);
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "defense_tasks";
+    /** 任务默认有效期（30 分钟）。 */
     public static final long TASK_TTL_MS = 30 * 60 * 1000L;
+    /** 保留任务上限。 */
     public static final int MAX_TASKS = 500;
 
+    /** 状态：排队中。 */
     private static final String STATE_QUEUED = "queued";
+    /** 状态：已下发。 */
     private static final String STATE_DELIVERED = "delivered";
+    /** 状态：执行中。 */
     private static final String STATE_RUNNING = "running";
+    /** 状态：成功。 */
     private static final String STATE_SUCCEEDED = "succeeded";
+    /** 状态：失败。 */
     private static final String STATE_FAILED = "failed";
+    /** 状态：超时。 */
     private static final String STATE_EXPIRED = "expired";
 
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** JSON 序列化器。 */
     private final ObjectMapper om = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    /** 时钟。 */
     private final LongSupplier clock;
+    /** 并发保护锁。 */
     private final Object lock = new Object();
+    /** 任务索引（按 ID）。 */
     final Map<String, DefenseTask> tasks = new LinkedHashMap<>();
+    /** 节点防护能力声明（节点名 -> 是否支持）。 */
     final Map<String, Boolean> caps = new LinkedHashMap<>();
+    /** 加载错误。 */
     private Exception loadError;
 
+    /** 创建 DefenseStore 实例，接收ConfigDocumentStore。 */
     public DefenseStore(ConfigDocumentStore documents) {
         this(documents, System::currentTimeMillis);
     }
 
+    /** 创建 DefenseStore 实例，接收ConfigDocumentStore、LongSupplier。 */
     public DefenseStore(ConfigDocumentStore documents, LongSupplier clock) {
         this.persister = new ConfigDocumentPersister(documents, NAMESPACE, null, "json");
         this.clock = clock;
         load();
     }
 
+    /** 返回加载错误。 */
     public Exception loadError() {
         return loadError;
     }
 
+    /** 持久化快照结构。 */
     static class Snapshot {
+        /** 任务列表。 */
         public List<DefenseTask> tasks;
+        /** 能力声明。 */
         public Map<String, Boolean> caps;
     }
 
+    /** 加载任务与能力；失败时禁止写入，成功后自动回收超时任务并裁剪。 */
     private void load() {
         byte[] data;
         try {
@@ -148,10 +172,12 @@ public class DefenseStore {
         }
     }
 
+    /** 是否已结束（成功/失败/超时）。 */
     private static boolean isFinished(String state) {
         return STATE_SUCCEEDED.equals(state) || STATE_FAILED.equals(state) || STATE_EXPIRED.equals(state);
     }
 
+    /** 保存快照（先回收超时并裁剪；加载失败状态下跳过写入）。 */
     void save() {
         if (loadError != null) {
             LOG.error("防护任务存储处于读取失败状态，已跳过写入: {}", loadError.getMessage());
@@ -235,6 +261,7 @@ public class DefenseStore {
         return cmd;
     }
 
+    /** 将已下发或执行中的任务推进为 running 并记录开始时间。 */
     public void markRunning(String id) {
         long now = clock.getAsLong();
         synchronized (lock) {
@@ -280,12 +307,14 @@ public class DefenseStore {
         save();
     }
 
+    /** 按 ID 获取任务（返回内部对象，调用方勿修改）。 */
     public DefenseTask get(String id) {
         synchronized (lock) {
             return tasks.get(id);
         }
     }
 
+    /** 列出任务（可按节点过滤，按创建时间倒序）。 */
     public List<DefenseTask> list(String node) {
         List<DefenseTask> out = new ArrayList<>();
         synchronized (lock) {
@@ -300,6 +329,7 @@ public class DefenseStore {
         return out;
     }
 
+    /** 获取节点最新一条任务，无则返回 null。 */
     public DefenseTask latest(String node) {
         List<DefenseTask> list = list(node);
         return list.isEmpty() ? null : list.get(0);
@@ -312,6 +342,7 @@ public class DefenseStore {
         }
     }
 
+    /** 保存节点防护能力声明（值变化才写库）。 */
     public void saveCap(String node, boolean supported) {
         synchronized (lock) {
             boolean current = Boolean.TRUE.equals(caps.get(node));
@@ -323,12 +354,14 @@ public class DefenseStore {
         save();
     }
 
+    /** 判断节点 Agent 是否声明支持防护指令。 */
     public boolean getCap(String node) {
         synchronized (lock) {
             return Boolean.TRUE.equals(caps.get(node));
         }
     }
 
+    /** 返回全部节点能力声明副本。 */
     public Map<String, Boolean> allCaps() {
         synchronized (lock) {
             return new LinkedHashMap<>(caps);

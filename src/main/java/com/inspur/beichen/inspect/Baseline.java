@@ -8,4 +8,6 @@ package com.inspur.beichen.inspect;
  */
 public record Baseline(String typeKey, long assetId, String assetKey, long snapshotId,
                        String setBy, long setAt) {
+    // 字段：typeKey 资产类型、assetId/assetKey 标杆资产、snapshotId 标杆快照、
+    // setBy 设置人、setAt 设置时间。
 }

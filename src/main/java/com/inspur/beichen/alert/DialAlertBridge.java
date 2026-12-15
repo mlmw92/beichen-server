@@ -22,25 +22,50 @@ import java.util.function.LongSupplier;
  */
 public class DialAlertBridge implements DialAlertSink {
 
+    /** 证书预警重复提醒的最小间隔（1 天）。 */
     private static final long DAY_MS = 24L * 3600 * 1000;
+    /** 任务被删除/停用/目标变更时发出的恢复事件文案。 */
     private static final String RECONCILE_MESSAGE = "拨测任务已删除、停用或目标已变更，告警状态已关闭";
 
+    /**
+     * 证书预警活跃状态。
+     *
+     * @param severity   当前预警级别
+     * @param lastNotify 上次发出预警通知的时间戳
+     */
     private record CertState(String severity, long lastNotify) {
     }
 
+    /** 告警评估器，用于提交外部事件走统一告警流程。 */
     private final AlertEvaluator evaluator;
+    /** 时钟源，测试可注入固定时间。 */
     private final LongSupplier clock;
+    /** 事件存储，用于重启后恢复活跃状态（可为 null）。 */
     private final AlertEventStore events;
+    /** 保护 dialFiring 与 certActive 的互斥锁。 */
     private final Object lock = new Object();
     /** 活跃拨测故障事件，键 {@code dialtest:<taskId>}。 */
     private final Map<String, AlertEvent> dialFiring = new LinkedHashMap<>();
     /** 证书预警状态，键 {@code cert:<taskId>}。 */
     private final Map<String, CertState> certActive = new LinkedHashMap<>();
 
+    /**
+     * 构造桥接器（不启用重启恢复）。
+     *
+     * @param evaluator 告警评估器
+     * @param clock     时钟源，null 时使用系统时钟
+     */
     public DialAlertBridge(AlertEvaluator evaluator, LongSupplier clock) {
         this(evaluator, clock, null);
     }
 
+    /**
+     * 构造桥接器并从事件存储恢复活跃状态。
+     *
+     * @param evaluator 告警评估器
+     * @param clock     时钟源，null 时使用系统时钟
+     * @param events    事件存储，可为 null
+     */
     public DialAlertBridge(AlertEvaluator evaluator, LongSupplier clock, AlertEventStore events) {
         this.evaluator = evaluator;
         this.clock = clock == null ? System::currentTimeMillis : clock;
@@ -83,6 +108,13 @@ public class DialAlertBridge implements DialAlertSink {
         }
     }
 
+    /**
+     * 处理拨测结果：故障时首次触发事件，恢复时仅在存在活跃故障时补发恢复事件。
+     *
+     * @param task   拨测任务
+     * @param result 拨测结果
+     * @param up     本次拨测是否成功
+     */
     @Override
     public void emitDialAlert(DialTask task, DialResult result, boolean up) {
         String severity = normalizeSeverity(task.severity());
@@ -136,6 +168,13 @@ public class DialAlertBridge implements DialAlertSink {
         evaluator.submitExternalEvents(List.of(event));
     }
 
+    /**
+     * 处理 SSL 证书到期预警：按剩余天数判定 warning/critical，
+     * 级别升级或满一天未提醒时再次发出，恢复有效后发恢复事件。
+     *
+     * @param task   拨测任务
+     * @param result 拨测结果（需携带证书到期时间）
+     */
     @Override
     public void emitCertAlert(DialTask task, DialResult result) {
         if (result.certNotAfter() <= 0) {
@@ -181,6 +220,11 @@ public class DialAlertBridge implements DialAlertSink {
         }
     }
 
+    /**
+     * 与当前任务列表对账：对已删除、停用或目标变更的任务补发恢复事件。
+     *
+     * @param tasks 当前有效拨测任务列表
+     */
     @Override
     public void reconcileTasks(List<DialTask> tasks) {
         Map<String, DialTask> active = new HashMap<>();
@@ -219,6 +263,12 @@ public class DialAlertBridge implements DialAlertSink {
         }
     }
 
+    /**
+     * 拨测成功但此前未走过正常恢复流程时，补发恢复事件。
+     *
+     * @param task   拨测任务
+     * @param result 拨测结果
+     */
     @Override
     public void reconcileSuccess(DialTask task, DialResult result) {
         long now = clock.getAsLong();
@@ -239,6 +289,7 @@ public class DialAlertBridge implements DialAlertSink {
         evaluator.submitExternalEvents(List.of(resolved));
     }
 
+    /** 构造证书到期告警或恢复事件。 */
     private AlertEvent certEvent(DialTask task, DialResult result, boolean firing,
                                  String severity, int thresholdDays, long now) {
         String expiry = result.certNotAfter() > 0
@@ -279,6 +330,7 @@ public class DialAlertBridge implements DialAlertSink {
         return builder.build();
     }
 
+    /** 生成拨测失败消息，有错误详情时追加在破折号后。 */
     private static String dialMessage(DialTask task, DialResult result) {
         String base = "拨测失败：" + task.name() + " (" + task.type() + " " + task.target() + ")";
         if (result.error() != null && !result.error().isEmpty()) {
@@ -287,6 +339,7 @@ public class DialAlertBridge implements DialAlertSink {
         return base;
     }
 
+    /** 归一化告警级别，非法值回退为 warning。 */
     private static String normalizeSeverity(String severity) {
         if ("critical".equals(severity) || "warning".equals(severity) || "info".equals(severity)) {
             return severity;
@@ -294,14 +347,17 @@ public class DialAlertBridge implements DialAlertSink {
         return "warning";
     }
 
+    /** 返回触发当前预警级别对应的阈值天数（critical 用 crit，否则用 warn）。 */
     private static int daysToThreshold(double days, int warn, int crit) {
         return days <= crit ? crit : warn;
     }
 
+    /** 判断级别 a 是否比级别 b 更严重。 */
     private static boolean sevMoreSevere(String a, String b) {
         return severityRank(a) > severityRank(b);
     }
 
+    /** 级别严重度排序：critical=3，warning=2，info=1，其余=0。 */
     private static int severityRank(String severity) {
         if (severity == null) {
             return 0;

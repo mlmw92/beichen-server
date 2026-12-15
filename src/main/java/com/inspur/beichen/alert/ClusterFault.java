@@ -14,15 +14,30 @@ import java.util.Map;
  */
 public final class ClusterFault {
 
-    /** 一个集群成员实例及其健康判定所需的全部信息。 */
+    /**
+     * 一个集群成员实例及其健康判定所需的全部信息。
+     *
+     * @param node          成员所在节点
+     * @param instance      实例地址
+     * @param group         所属分组
+     * @param role          角色（PRIMARY/primary/master 等）
+     * @param topology      拓扑类型（cluster 等）
+     * @param up            实例是否可达
+     * @param value         指标值
+     * @param singlePrimary 是否单主模式（null 表示未知）
+     * @param view          该成员看到的组视图（成员列表，null 表示未上报）
+     * @param viewStates    该成员看到的组内成员状态映射（主机 -> 状态）
+     */
     public record Member(String node, String instance, String group, String role, String topology,
                          boolean up, double value, Boolean singlePrimary,
                          List<String> view, Map<String, String> viewStates) {
     }
 
+    /** 单个成员上报的组视图。 */
     private record View(String instance, List<String> members) {
     }
 
+    /** 工具类，禁止实例化。 */
     private ClusterFault() {
     }
 
@@ -97,10 +112,12 @@ public final class ClusterFault {
         return "";
     }
 
+    /** 判断角色是否为主库（兼容大小写 PRIMARY 与 master）。 */
     private static boolean isPrimary(String role) {
         return "PRIMARY".equals(role) || "primary".equals(role) || "master".equals(role);
     }
 
+    /** 检查各成员上报的组视图是否一致，不一致时返回分裂说明。 */
     private static String viewSplitMessage(List<View> views) {
         if (views.size() < 2) {
             return "";
@@ -189,6 +206,7 @@ public final class ClusterFault {
                 + "），组内其余成员正常，疑似实例已掉出集群";
     }
 
+    /** 忽略顺序比较两个成员集合是否相同。 */
     private static boolean sameMembers(List<String> a, List<String> b) {
         if (a.size() != b.size()) {
             return false;

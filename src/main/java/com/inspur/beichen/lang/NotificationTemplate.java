@@ -10,15 +10,21 @@ import java.util.regex.Pattern;
  */
 public final class NotificationTemplate {
 
+    /** 匹配 {{if .Field}}...{{else}}...{{end}} 块（else 可选，支持跨行）。 */
     private static final Pattern IF = Pattern.compile(
             "\\{\\{\\s*if\\s+\\.([A-Za-z_][A-Za-z0-9_.]*)\\s*}}(.*?)" +
                     "(?:\\{\\{\\s*else\\s*}}(.*?))?\\{\\{\\s*end\\s*}}",
             Pattern.DOTALL);
+    /** 匹配 {{.Field}} 变量占位符。 */
     private static final Pattern VAR = Pattern.compile("\\{\\{\\s*\\.([A-Za-z_][A-Za-z0-9_.]*)\\s*}}");
 
+    /** 工具类，禁止实例化。 */
     private NotificationTemplate() {
     }
 
+    /**
+     * 渲染模板：先处理 if/else 条件块，再替换变量占位符；null 模板返回空串，缺失字段渲染为空串。
+     */
     public static String render(String template, Map<String, Object> data) {
         if (template == null) {
             return "";
@@ -34,6 +40,7 @@ public final class NotificationTemplate {
         return sb.toString();
     }
 
+    /** 处理条件块：字段值非 null、非 false、非空串视为真，选择对应分支内容。 */
     private static String renderIf(String template, Map<String, Object> data) {
         Matcher m = IF.matcher(template);
         StringBuilder sb = new StringBuilder();
@@ -48,6 +55,7 @@ public final class NotificationTemplate {
         return sb.toString();
     }
 
+    /** 按点分路径从嵌套 Map 中取值，路径不存在或中间节点非 Map 时返回 null。 */
     private static Object value(Map<String, Object> data, String path) {
         if (data == null) {
             return null;

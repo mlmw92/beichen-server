@@ -10,17 +10,22 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
+/** 资产台账接口：列表、汇总、按自然键/ID 查询、忽略/恢复与类型清单。 */
 @RestController
 public class AssetController {
 
+    /** 资产存储。 */
     private final AssetStore assets;
+    /** 节点注册表（权限过滤用）。 */
     private final NodeRegistry nodes;
 
+    /** 创建 AssetController 实例，接收AssetStore、NodeRegistry。 */
     public AssetController(AssetStore assets, NodeRegistry nodes) {
         this.assets = assets;
         this.nodes = nodes;
     }
 
+    /** 按类型/节点过滤查询资产列表，并按权限过滤不可见资产。 */
     @GetMapping("/api/v1/assets")
     @RequirePermission("assets:read")
     public Map<String, Object> list(@RequestParam(required = false) String type,
@@ -36,6 +41,7 @@ public class AssetController {
         return Map.of("assets", visible, "total", visible.size());
     }
 
+    /** 资产按类型汇总；非全局主体按可见资产重新统计。 */
     @GetMapping("/api/v1/assets/summary")
     @RequirePermission("assets:read")
     public Map<String, Object> summary(@RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal principal) {
@@ -59,6 +65,7 @@ public class AssetController {
         return body;
     }
 
+    /** 按类型与自然键查询资产。 */
     @GetMapping("/api/v1/assets/lookup")
     @RequirePermission("assets:read")
     public ResponseEntity<?> lookup(@RequestParam String type, @RequestParam String key,
@@ -74,6 +81,7 @@ public class AssetController {
         return ResponseEntity.ok(a);
     }
 
+    /** 按 ID 查询资产。 */
     @GetMapping("/api/v1/assets/{id}")
     @RequirePermission("assets:read")
     public ResponseEntity<?> get(@PathVariable long id,
@@ -85,6 +93,7 @@ public class AssetController {
         return ResponseEntity.ok(a);
     }
 
+    /** 忽略（隐藏）资产，记录原因与操作者。 */
     @PostMapping("/api/v1/assets/{id}/ignore")
     @RequirePermission("assets:write")
     public ResponseEntity<?> ignore(@PathVariable long id, @RequestBody(required = false) IgnoreRequest req,
@@ -93,6 +102,7 @@ public class AssetController {
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
+    /** 恢复已忽略的资产。 */
     @PostMapping("/api/v1/assets/{id}/restore")
     @RequirePermission("assets:write")
     public ResponseEntity<?> restore(@PathVariable long id) {
@@ -100,12 +110,14 @@ public class AssetController {
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
+    /** 返回全部资产类型（内置优先）。 */
     @GetMapping("/api/v1/asset-types")
     @RequirePermission("assets:read")
     public Map<String, Object> types() {
         return Map.of("types", assets.types());
     }
 
+    /** 判断资产所属节点是否对当前主体可见。 */
     private boolean visible(AuthPrincipal p, Asset a) {
         if (p == null || p.isGlobal()) {
             return true;
@@ -114,6 +126,7 @@ public class AssetController {
         return n != null && p.canAccessGroup(n.group);
     }
 
+    /** 忽略资产请求体。 */
     public record IgnoreRequest(String reason) {
     }
 }

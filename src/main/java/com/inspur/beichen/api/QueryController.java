@@ -15,19 +15,28 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+/** 指标区间/即时查询接口：校验指标名、时间跨度与节点资源范围。 */
 @RestController
 public class QueryController {
 
+    /** 允许的指标名格式（Prometheus 指标名规则，长度不超过 200）。 */
     private static final Pattern METRIC_NAME = Pattern.compile("^[a-zA-Z_:][a-zA-Z0-9_:]{0,199}$");
 
+    /** 时序库查询客户端。 */
     private final VmQueryClient vm;
+    /** 节点注册表，用于把节点映射到分组以校验范围。 */
     private final NodeRegistry nodes;
 
+    /** 注入时序库客户端与节点注册表。 */
     public QueryController(VmQueryClient vm, NodeRegistry nodes) {
         this.vm = vm;
         this.nodes = nodes;
     }
 
+    /**
+     * 区间查询：metric 必填，start/end 为毫秒时间戳且 end&gt;start，跨度不超过 7 天；
+     * 未传 step 时按跨度/300 自动选择（最小 60 秒），显式 step 需在 1 秒到跨度之间。
+     */
     @GetMapping("/api/v1/query/range")
     @RequirePermission("nodes:read")
     public ResponseEntity<?> range(@RequestParam String metric,
@@ -56,6 +65,7 @@ public class QueryController {
         return ResponseEntity.ok(Map.of("series", series));
     }
 
+    /** 即时查询：返回最新点（point）与完整序列（series）；受限身份需能访问目标节点。 */
     @GetMapping("/api/v1/query/latest")
     @RequirePermission("nodes:read")
     public ResponseEntity<?> latest(@RequestParam String metric,
@@ -75,6 +85,7 @@ public class QueryController {
         return ResponseEntity.ok(body);
     }
 
+    /** 判断当前身份是否能访问指定节点：节点必须存在且属于其可见分组。 */
     private boolean allowed(AuthPrincipal p, String node) {
         if (node == null || node.isBlank()) {
             return false;

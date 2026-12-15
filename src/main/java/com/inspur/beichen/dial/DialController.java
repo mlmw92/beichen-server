@@ -31,31 +31,41 @@ import java.util.function.LongSupplier;
 @RestController
 public class DialController {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(DialController.class);
+    /** 历史曲线步长（5 分钟）。 */
     private static final long HISTORY_STEP_MS = 300_000L;
+    /** 一天毫秒数。 */
     private static final long DAY_MS = 24L * 3600 * 1000;
 
+    /** 任务存储。 */
     private final DialTaskStore store;
+    /** 时序查询客户端。 */
     private final VmQueryClient vm;
+    /** 时钟。 */
     private final LongSupplier clock;
 
+    /** 创建 DialController 实例，接收DialTaskStore、VmQueryClient。 */
     @org.springframework.beans.factory.annotation.Autowired
     public DialController(DialTaskStore store, VmQueryClient vm) {
         this(store, vm, System::currentTimeMillis);
     }
 
+    /** 创建 DialController 实例，接收DialTaskStore、VmQueryClient、LongSupplier。 */
     public DialController(DialTaskStore store, VmQueryClient vm, LongSupplier clock) {
         this.store = store;
         this.vm = vm;
         this.clock = clock == null ? System::currentTimeMillis : clock;
     }
 
+    /** 列出全部拨测任务。 */
     @GetMapping("/api/v1/dialtest/tasks")
     @RequirePermission("probe:read")
     public ResponseEntity<?> list() {
         return ResponseEntity.ok(Map.of("tasks", store.list()));
     }
 
+    /** 创建拨测任务（忽略请求体 ID 由服务端生成）。 */
     @PostMapping("/api/v1/dialtest/tasks")
     @RequirePermission("probe:write")
     public ResponseEntity<?> create(@RequestBody(required = false) DialTask task) {
@@ -66,6 +76,7 @@ public class DialController {
         return ResponseEntity.ok(created);
     }
 
+    /** 更新拨测任务（不存在返回 404）。 */
     @PutMapping("/api/v1/dialtest/tasks/{id}")
     @RequirePermission("probe:write")
     public ResponseEntity<?> update(@PathVariable String id,
@@ -79,6 +90,7 @@ public class DialController {
         return ResponseEntity.ok(store.get(id));
     }
 
+    /** 删除拨测任务（不存在返回 404）。 */
     @DeleteMapping("/api/v1/dialtest/tasks/{id}")
     @RequirePermission("probe:write")
     public ResponseEntity<?> delete(@PathVariable String id) {
@@ -88,6 +100,7 @@ public class DialController {
         return ResponseEntity.ok(Map.of("ok", true));
     }
 
+    /** 聚合各任务最近状态：即时 up/latency/cert + 24h 可用率与延迟曲线 + 内存错误原因。 */
     @GetMapping("/api/v1/dialtest/latest")
     @RequirePermission("probe:read")
     public ResponseEntity<?> latest() {
@@ -219,6 +232,7 @@ public class DialController {
         return ResponseEntity.ok(Map.of("results", out));
     }
 
+    /** 容错即时查询（时序库异常返回空列表）。 */
     private List<Series> safeInstant(String metric) {
         try {
             return vm.queryInstant("", metric, Map.of());
@@ -228,6 +242,7 @@ public class DialController {
         }
     }
 
+    /** 容错区间查询（时序库异常返回空列表）。 */
     private List<Series> safeRange(String metric, long start, long end) {
         try {
             return vm.queryRange("", metric, Map.of(), start, end, HISTORY_STEP_MS);
@@ -237,6 +252,7 @@ public class DialController {
         }
     }
 
+    /** 读取序列标签（缺失返回空串）。 */
     private static String label(Series s, String key) {
         if (s.labels() == null) {
             return "";

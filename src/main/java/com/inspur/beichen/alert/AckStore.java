@@ -24,6 +24,7 @@ public class AckStore {
 
     /** 评论为空；接口层映射为 400。 */
     public static class EmptyCommentException extends RuntimeException {
+        /** 构造异常。 */
         public EmptyCommentException() {
             super("评论内容不能为空");
         }
@@ -31,8 +32,11 @@ public class AckStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(AckStore.class);
 
+    /** 单条告警处置记录最多保留的评论条数。 */
     private static final int MAX_COMMENTS = 50;
+    /** 单条评论的最大码点数。 */
     private static final int MAX_COMMENT_LENGTH = 2000;
+    /** 建表 DDL（与 Go 版同表结构）。 */
     private static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS alert_acks ("
             + "ack_key VARCHAR(512) PRIMARY KEY,"
             + "rule VARCHAR(512) NOT NULL DEFAULT '',"
@@ -48,12 +52,20 @@ public class AckStore {
             + "close_reason TEXT NOT NULL,"
             + "comments TEXT NOT NULL)";
 
+    /** 查询/写入时使用的完整列名列表。 */
     private static final String COLUMNS = "ack_key, rule, host, instance, starts_at, status, "
             + "user_name, assignee, time_ms, ack_time_ms, close_time_ms, close_reason, comments";
 
+    /** 状态库访问模板。 */
     private final JdbcTemplate jdbc;
+    /** 评论列表 JSON 序列化器。 */
     private final ObjectMapper om = new ObjectMapper();
 
+    /**
+     * 构造存储并尝试自建表。
+     *
+     * @param jdbc 状态库 JdbcTemplate
+     */
     public AckStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
         // 新增表由存储自建，避免升级时依赖外部迁移脚本；失败只告警，交给 SchemaGuard 兜底。
@@ -64,6 +76,7 @@ public class AckStore {
         }
     }
 
+    /** 生成处置记录主键：rule|host|instance|startsAt。 */
     public static String key(String rule, String host, String instance, long startsAt) {
         return rule + "|" + host + "|" + instance + "|" + startsAt;
     }
@@ -83,6 +96,7 @@ public class AckStore {
         }, comment);
     }
 
+    /** 关闭告警（不带评论的便捷重载）。 */
     public AckInfo close(String rule, String host, String instance, long startsAt,
                          String actor, String reason) {
         return close(rule, host, instance, startsAt, actor, reason, "");
@@ -98,6 +112,7 @@ public class AckStore {
         }, comment);
     }
 
+    /** 重新打开告警（不带评论的便捷重载）。 */
     public AckInfo reopen(String rule, String host, String instance, long startsAt, String actor) {
         return reopen(rule, host, instance, startsAt, actor, "");
     }
@@ -124,6 +139,7 @@ public class AckStore {
         }, value);
     }
 
+    /** 按处置键查询单条记录，不存在时返回空 Optional。 */
     public synchronized Optional<AckInfo> get(String rule, String host, String instance,
                                               long startsAt) {
         try {
@@ -136,6 +152,7 @@ public class AckStore {
         }
     }
 
+    /** 判断该告警是否已处置（认领或关闭）。 */
     public boolean isHandled(String rule, String host, String instance, long startsAt) {
         return get(rule, host, instance, startsAt).map(AckInfo::handled).orElse(false);
     }
@@ -149,6 +166,13 @@ public class AckStore {
         return out;
     }
 
+    /**
+     * 读取或新建处置记录，应用状态变更回调，追加评论并落库。
+     *
+     * @param fn      状态修改回调（作用于记录对象本身）
+     * @param comment 本次操作附带的评论，空白则忽略
+     * @return 更新后的处置记录
+     */
     private AckInfo update(String rule, String host, String instance, long startsAt, String actor,
                            java.util.function.Consumer<AckInfo> fn, String comment) {
         AckInfo info = get(rule, host, instance, startsAt).orElseGet(() -> {
@@ -168,6 +192,7 @@ public class AckStore {
         return info;
     }
 
+    /** 追加一条评论：按码点截断超长内容，超过上限时只保留最近的 MAX_COMMENTS 条。 */
     private void appendComment(AckInfo info, String actor, String comment, long now) {
         String text = comment == null ? "" : comment.trim();
         if (text.isEmpty()) {
@@ -186,6 +211,7 @@ public class AckStore {
         }
     }
 
+    /** 先更新，受影响行数为 0 时插入新行（upsert）。 */
     private void save(AckInfo info) {
         String ackKey = key(info.rule, info.host, info.instance, info.startsAt);
         String comments;
@@ -209,6 +235,7 @@ public class AckStore {
         }
     }
 
+    /** 把查询结果行映射为处置记录；comments 列以 JSON 数组存储。 */
     private static final RowMapper<AckInfo> ROW_MAPPER = (rs, rowNum) -> {
         AckInfo info = new AckInfo();
         info.rule = rs.getString("rule");

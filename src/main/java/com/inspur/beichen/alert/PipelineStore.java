@@ -29,17 +29,28 @@ import java.util.regex.Pattern;
 public class PipelineStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(PipelineStore.class);
+    /** 配置文档命名空间，与 Go 版一致。 */
     public static final String NAMESPACE = "alert_pipeline";
+    /** 时间戳模板输出格式。 */
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /** 模板表达式占位符：{{ ... }}，允许跨行。 */
     private static final Pattern EXPRESSION = Pattern.compile("\\{\\{\\s*(.*?)\\s*\\}\\}", Pattern.DOTALL);
 
+    /** 配置文档持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** YAML 序列化器（忽略未知字段，尽量少用引号以兼容 Go 版）。 */
     private final YAMLMapper yaml = YAMLMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
             .build();
+    /** 当前生效的管道配置，volatile 保证热更新后各线程可见。 */
     private volatile PipelineConfig config = new PipelineConfig();
 
+    /**
+     * 从配置文档存储加载管道配置。
+     *
+     * @param documents 配置文档存储
+     */
     public PipelineStore(ConfigDocumentStore documents) {
         this.persister = new ConfigDocumentPersister(documents, NAMESPACE, null, "yaml");
         load();
@@ -51,12 +62,19 @@ public class PipelineStore {
         this.config = preview;
     }
 
+    /**
+     * 构造内存预览管道：校验配置但不落库，用于预览接口。
+     *
+     * @param cfg 待预览配置，null 时使用空配置
+     * @return 预览用 PipelineStore
+     */
     public static PipelineStore preview(PipelineConfig cfg) {
         PipelineConfig next = cfg == null ? new PipelineConfig() : cfg;
         validate(next);
         return new PipelineStore(next);
     }
 
+    /** 读取并解析持久化配置；失败时记录告警并保留空管道。 */
     private void load() {
         byte[] data;
         try {
@@ -79,6 +97,7 @@ public class PipelineStore {
         }
     }
 
+    /** 返回当前生效的管道配置。 */
     public PipelineConfig get() {
         return config;
     }
@@ -163,6 +182,7 @@ public class PipelineStore {
     }
 
     /** 模板只支持事件字段、{@code index .Labels "k"} 与 {@code ts 表达式}；其余语法明确拒绝。 */
+    /** 校验单个模板表达式：支持事件字段、index .Labels "k" 与 ts 表达式。 */
     private static void validateExpression(String raw, String prefix) {
         String expr = raw == null ? "" : raw.trim();
         if (expr.startsWith("ts ")) {
@@ -177,14 +197,17 @@ public class PipelineStore {
         require(FIELDS.contains(expr), prefix + ": 不支持的模板表达式 {{" + expr + "}}");
     }
 
+    /** index 表达式语法：index .Labels "key"。 */
     private static final Pattern INDEX_LABELS =
             Pattern.compile("^\\.Labels\\s+[\"']([^\"']+)[\"']$");
 
+    /** 模板支持的事件字段白名单。 */
     private static final java.util.Set<String> FIELDS = java.util.Set.of(
             ".ID", ".RuleID", ".RuleName", ".Node", ".NodeIP", ".Instance", ".Metric",
             ".Value", ".Operator", ".Threshold", ".Severity", ".State", ".Message",
             ".StartsAt", ".EndsAt");
 
+    /** 校验 MatchSet 中的正则条件可编译。 */
     private static void validateWhen(MatchSet when, String prefix) {
         if (when == null || when.matchRegex() == null) {
             return;
@@ -199,12 +222,14 @@ public class PipelineStore {
         }
     }
 
+    /** 断言条件成立，否则抛出带说明的 IllegalArgumentException。 */
     private static void require(boolean ok, String message) {
         if (!ok) {
             throw new IllegalArgumentException(message);
         }
     }
 
+    /** 判断字符串是否为 null 或全空白。 */
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
     }
@@ -224,6 +249,7 @@ public class PipelineStore {
         return labels;
     }
 
+    /** 仅在值非空时写入标签，避免空标签覆盖有效值。 */
     private static void put(Map<String, String> labels, String key, String value) {
         if (value != null && !value.isEmpty()) {
             labels.put(key, value);
@@ -270,6 +296,7 @@ public class PipelineStore {
         return event.toBuilder().labels(labels).build();
     }
 
+    /** 判断 MatchSet 是否匹配标签视图；when 为空视为匹配。 */
     private static boolean whenMatches(MatchSet when, Map<String, String> labels) {
         return when == null || when.matches(labels);
     }
@@ -307,6 +334,7 @@ public class PipelineStore {
         }
     }
 
+    /** 判断模板规则是否适用于该事件：级别、规则 ID（前缀匹配）与 when 条件都需命中。 */
     private static boolean templateMatches(TemplateRule t, AlertEvent event) {
         if (t.severity != null && !t.severity.isEmpty() && !t.severity.contains(event.severity())) {
             return false;
@@ -326,6 +354,7 @@ public class PipelineStore {
         return whenMatches(t.when, event.labels() == null ? Map.of() : event.labels());
     }
 
+    /** 渲染模板：逐个替换 {{ ... }} 占位符为求值结果。 */
     private static String render(String template, AlertEvent event) {
         Matcher m = EXPRESSION.matcher(template);
         StringBuffer out = new StringBuffer();
@@ -336,6 +365,7 @@ public class PipelineStore {
         return out.toString();
     }
 
+    /** 对单个模板表达式求值：ts 包装时间戳、index 取标签、其余按事件字段白名单取值。 */
     private static String evaluate(String expr, AlertEvent event) {
         if (expr.startsWith("ts ")) {
             return formatTs(evaluate(expr.substring(3).trim(), event));
@@ -368,6 +398,7 @@ public class PipelineStore {
         };
     }
 
+    /** 将毫秒时间戳格式化为本地时间字符串；非法或非正数返回空字符串。 */
     private static String formatTs(String millis) {
         try {
             long value = Long.parseLong(millis);

@@ -10,14 +10,19 @@ import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.*;
 
+/** 资产台账存储：资产/属性/忽略/变更/关系表及报告聚合查询。 */
 @Repository
 public class AssetStore {
 
+    /** 内置类型：主机。 */
     public static final String TYPE_HOST = "host";
+    /** 内置类型：中间件实例。 */
     public static final String TYPE_MIDDLEWARE = "middleware-instance";
 
+    /** 状态库 JDBC 模板。 */
     private final JdbcTemplate jdbc;
 
+    /** 创建 AssetStore 实例，接收JdbcTemplate。 */
     public AssetStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
         ensureTypes();
@@ -60,6 +65,7 @@ public class AssetStore {
         }
     }
 
+    /** 补齐内置资产类型记录（存在则更新标题）。 */
     private void ensureTypes() {
         try {
             for (String[] t : new String[][]{
@@ -74,6 +80,10 @@ public class AssetStore {
         }
     }
 
+    /**
+     * 按（类型 + 自然键）新增或更新采集发现的资产：记录名称/节点/属性变化到变更表，
+     * 人工来源的属性不被覆盖；首次创建写入一条 initial 变更并更新 last_seen_at。
+     */
     public Asset upsertDiscovered(String typeKey, String naturalKey, String name, String node,
                                   Map<String, String> attrs) {
         long now = System.currentTimeMillis();
@@ -162,6 +172,7 @@ public class AssetStore {
                 """, fromId, toId, kind, System.currentTimeMillis());
     }
 
+    /** 写入属性；若同 key 已有人工来源属性则不覆盖并返回 false。 */
     private boolean upsertAttr(long assetId, String key, String value, String source, long now) {
         String existingSource = null;
         try {
@@ -181,6 +192,7 @@ public class AssetStore {
         return true;
     }
 
+    /** 按类型与自然键查找资产 ID，不存在返回 null。 */
     public Long findId(String typeKey, String naturalKey) {
         try {
             return jdbc.queryForObject("SELECT id FROM assets WHERE type_key=? AND natural_key=?",
@@ -190,6 +202,7 @@ public class AssetStore {
         }
     }
 
+    /** 按 ID 读取资产（含属性、忽略状态与最近发现时间），不存在返回 null。 */
     public Asset get(long id) {
         try {
             Asset a = jdbc.queryForObject("""
@@ -222,6 +235,7 @@ public class AssetStore {
         }
     }
 
+    /** 读取资产全部属性（按 key 排序）。 */
     public Map<String, String> attrs(long id) {
         Map<String, String> out = new LinkedHashMap<>();
         jdbc.query("SELECT `key`, `value` FROM asset_attrs WHERE asset_id=? ORDER BY `key`",
@@ -231,6 +245,7 @@ public class AssetStore {
         return out;
     }
 
+    /** 按类型/节点查询资产（按更新时间倒序，limit 限制在 1..1000，默认排除已忽略）。 */
     public List<Asset> list(String typeKey, String node, int limit, boolean includeIgnored) {
         StringBuilder sql = new StringBuilder("""
                 SELECT a.id FROM assets a
@@ -314,6 +329,7 @@ public class AssetStore {
         return out;
     }
 
+    /** 按类型统计未忽略资产数量。 */
     public Map<String, Long> summary() {
         Map<String, Long> out = new LinkedHashMap<>();
         jdbc.query("""
@@ -326,6 +342,7 @@ public class AssetStore {
         return out;
     }
 
+    /** 忽略资产（重复忽略则更新原因与操作者）。 */
     public void ignore(long id, String reason, String actor) {
         jdbc.update("""
                 INSERT INTO asset_ignored(asset_id, reason, ignored_by, ignored_at) VALUES(?,?,?,?)
@@ -333,10 +350,12 @@ public class AssetStore {
                 """, id, reason == null ? "" : reason, actor == null ? "" : actor, System.currentTimeMillis());
     }
 
+    /** 取消忽略资产。 */
     public void restore(long id) {
         jdbc.update("DELETE FROM asset_ignored WHERE asset_id=?", id);
     }
 
+    /** 返回资产类型清单（内置优先，再按 key 排序）。 */
     public List<Map<String, Object>> types() {
         return jdbc.query("SELECT `key` AS key, title, builtin FROM asset_types ORDER BY builtin DESC, `key`",
                 (rs, i) -> {
@@ -483,28 +502,38 @@ public class AssetStore {
 
     // ---- 报告聚合查询（与英招 Go 版 asset store 对齐） ----
 
+    /** 标签选择器（匹配属性 label.<key>=<value>）。 */
     public record LabelSelector(String key, String value) {
     }
 
     /** 报告取数条件；nodes/labels 三态：null=不限制，空列表=受限且恒空。 */
     public record ReportFilter(String typeKey, List<String> nodes, List<LabelSelector> labels, long staleBefore) {
+        /** 创建 ReportFilter 实例，接收String、List<String>、List<LabelSelector>。 */
         public ReportFilter(String typeKey, List<String> nodes, List<LabelSelector> labels) {
             this(typeKey, nodes, labels, 0);
         }
     }
 
+    /** 台账健康度统计：总数/失联/无责任人/人工与采集冲突/已忽略/窗口内变更。 */
     public record ReportStats(int total, int missing, int noOwner, int conflict, int ignored, int changes) {
     }
 
+    /** 按端点类型、关系类型与来源聚合的关系计数。 */
     public record LinkGroup(String fromType, String kind, String toType, String source, int count) {
     }
 
+    /** 关系总览：关系总数、无关系资产数及分组明细。 */
     public record LinkOverview(int totalLinks, int assetsWithoutLinks, List<LinkGroup> groups) {
     }
 
+    /** SQL WHERE 片段与其参数。 */
     private record Where(String sql, List<Object> args) {
     }
 
+    /**
+     * 构造报告查询的 WHERE 条件：类型、排除类型、标签（OR 语义）、忽略状态与节点范围；
+     * nodes/labels 为空列表时返回恒假条件。
+     */
     private static Where reportWhere(String alias, String typeKey, List<String> nodes,
                                      List<LabelSelector> labels, List<String> excludeTypes,
                                      boolean onlyIgnored) {
@@ -558,6 +587,7 @@ public class AssetStore {
         return new Where(q.toString(), args);
     }
 
+    /** 生成可拼接到已有 WHERE 1=1 之后的范围条件片段。 */
     private static String scopeCond(String alias, List<String> nodes, List<LabelSelector> labels) {
         Where w = reportWhere(alias, null, nodes, labels, null, false);
         String prefix = " WHERE 1=1";
@@ -570,21 +600,26 @@ public class AssetStore {
         return w.sql().substring(prefix.length());
     }
 
+    /** 与 {@link #scopeCond} 对应的参数列表。 */
     private static List<Object> scopeArgs(List<String> nodes, List<LabelSelector> labels) {
         Where w = reportWhere("x", null, nodes, labels, null, false);
         return w.args();
     }
 
+    /** 无人工责任人的条件片段。 */
     private static final String OWNER_MISSING =
             " AND NOT EXISTS (SELECT 1 FROM asset_attrs o WHERE o.asset_id=a.id AND o.source='manual'"
                     + " AND o.`key`='owner' AND TRIM(o.`value`) <> '')";
+    /** 同一属性同时存在人工与采集来源（值冲突）的条件片段。 */
     private static final String CONFLICT_COND =
             " AND EXISTS (SELECT 1 FROM asset_attrs m WHERE m.asset_id=a.id AND m.source='manual'"
                     + " AND EXISTS (SELECT 1 FROM asset_attrs d WHERE d.asset_id=m.asset_id"
                     + " AND d.`key`=m.`key` AND d.source='discovery'))";
+    /** 最近发现时间子查询。 */
     private static final String LAST_SEEN =
             "(SELECT se.last_seen_at FROM asset_seen se WHERE se.asset_id=a.id)";
 
+    /** 执行 COUNT 查询并返回整数结果（null 视为 0）。 */
     private static int countBy(JdbcTemplate jdbc, String sql, List<Object> args) {
         Integer n = jdbc.queryForObject(sql, Integer.class, args.toArray());
         return n == null ? 0 : n;

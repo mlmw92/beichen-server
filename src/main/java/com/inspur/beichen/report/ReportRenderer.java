@@ -12,12 +12,20 @@ import java.util.Map;
 /** 将报告数据渲染为自包含 HTML（与英招 Go 版 template.html 对齐）。 */
 public final class ReportRenderer {
 
+    /** 报告内完整时间格式（系统时区）。 */
     private static final DateTimeFormatter FULL_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
+    /** 工具类，禁止实例化。 */
     private ReportRenderer() {
     }
 
+    /**
+     * 把报告数据渲染为完整自包含 HTML 文档（样式内联，无外部依赖）。
+     *
+     * @param data 报告数据，null 时按空报告渲染
+     * @return HTML 字符串
+     */
     public static String render(ReportData data) {
         if (data == null) {
             data = new ReportData();
@@ -476,15 +484,18 @@ public final class ReportRenderer {
         return h.toString();
     }
 
+    /** 输出统计卡片，值按纯文本转义。 */
     private static void card(StringBuilder h, String label, String value) {
         cardHtml(h, label, esc(value));
     }
 
+    /** 输出统计卡片，值已是可信 HTML 片段（调用方负责其中文本转义）。 */
     private static void cardHtml(StringBuilder h, String label, String valueHtml) {
         h.append("<div class=\"stat\"><div class=\"k\">").append(esc(label)).append("</div><div class=\"v\">")
                 .append(valueHtml).append("</div></div>\n");
     }
 
+    /** 输出环比对比表格行；goodWhenUp 表示指标上升是好事，percent 决定是否带百分号。 */
     private static void cmpRow(StringBuilder h, String label, double cur, double prev,
                                boolean goodWhenUp, boolean percent) {
         h.append("<tr><td>").append(esc(label)).append("</td><td>").append(f1(cur));
@@ -496,6 +507,7 @@ public final class ReportRenderer {
         h.append("</td></tr>\n");
     }
 
+    /** 生成带方向箭头与颜色样式的环比变化片段。 */
     private static String cmp(double cur, double prev, boolean goodWhenUp) {
         double d = cur - prev;
         double abs = Math.abs(d);
@@ -508,12 +520,14 @@ public final class ReportRenderer {
         return "<span class=\"cmp flat\">—</span>";
     }
 
+    /** 数值格式化：绝对值 ≥100 取整，否则保留一位小数。 */
     private static String f1(double v) {
         return Math.abs(v) >= 100
                 ? String.format(Locale.ROOT, "%.0f", v)
                 : String.format(Locale.ROOT, "%.1f", v);
     }
 
+    /** 时间戳格式化为完整时间，0 返回短横线。 */
     private static String fmtTime(long ms) {
         if (ms == 0) {
             return "-";
@@ -521,6 +535,7 @@ public final class ReportRenderer {
         return FULL_TIME.format(Instant.ofEpochMilli(ms));
     }
 
+    /** 健康状态中文标签（已做 HTML 转义）。 */
     private static String statusLabel(String s) {
         if (s == null) return "";
         return switch (s) {
@@ -532,6 +547,7 @@ public final class ReportRenderer {
         };
     }
 
+    /** 风险级别中文标签（已做 HTML 转义）。 */
     private static String sevLabel(String s) {
         if (s == null) return "";
         return switch (s) {
@@ -542,12 +558,14 @@ public final class ReportRenderer {
         };
     }
 
+    /** 风险级别对应的 CSS 样式后缀（critical/warning/info）。 */
     private static String sevClass(String s) {
         if ("critical".equals(s)) return "critical";
         if ("warning".equals(s)) return "warning";
         return "info";
     }
 
+    /** 安全事件类别中文名，未知类别原样返回。 */
     private static String catLabel(String cat) {
         if (cat == null) return "";
         return switch (cat) {
@@ -561,6 +579,7 @@ public final class ReportRenderer {
         };
     }
 
+    /** HTML 转义五个特殊字符，防止报告内容注入标签或脚本。 */
     private static String esc(String s) {
         if (s == null) return "";
         StringBuilder out = new StringBuilder(s.length() + 16);

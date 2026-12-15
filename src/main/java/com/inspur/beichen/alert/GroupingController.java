@@ -15,18 +15,22 @@ import java.util.Map;
 @RestController
 public class GroupingController {
 
+    /** 分组配置存储。 */
     private final GroupingStore store;
 
+    /** 创建 GroupingController 实例，接收GroupingStore。 */
     public GroupingController(GroupingStore store) {
         this.store = store;
     }
 
+    /** 读取分组配置。 */
     @GetMapping("/api/v1/grouping")
     @RequirePermission("alerts:read")
     public ResponseEntity<?> get() {
         return ResponseEntity.ok(store.get());
     }
 
+    /** 保存分组配置。 */
     @PutMapping("/api/v1/grouping")
     @RequirePermission("alerts:write")
     public ResponseEntity<?> put(@RequestBody(required = false) GroupingConfig body) {

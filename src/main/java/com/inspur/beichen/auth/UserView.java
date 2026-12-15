@@ -12,6 +12,7 @@ public record UserView(String username, String displayName, List<String> roles,
                        Scope scope, String status, long tokenVersion,
                        String createdBy, Instant createdAt, Instant lastLoginAt, String lastLoginIp) {
 
+    /** 把用户实体转换为不含密码哈希的对外视图。 */
     public static UserView of(User u) {
         return new UserView(u.username, u.displayName, u.roles, u.scope, u.status,
                 u.tokenVersion, u.createdBy, u.createdAt, u.lastLoginAt, u.lastLoginIp);

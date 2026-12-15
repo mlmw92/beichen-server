@@ -24,14 +24,18 @@ import java.util.Map;
 @RestController
 public class MetricsCatalogController {
 
+    /** 时序库查询客户端。 */
     private final VmQueryClient vm;
+    /** 节点注册表，用于范围过滤。 */
     private final NodeRegistry nodes;
 
+    /** 注入查询客户端与节点注册表。 */
     public MetricsCatalogController(VmQueryClient vm, NodeRegistry nodes) {
         this.vm = vm;
         this.nodes = nodes;
     }
 
+    /** 返回完整指标目录、分类列表与告警选择器视图。 */
     @GetMapping("/api/v1/metrics/catalog")
     @RequirePermission("nodes:read")
     public ResponseEntity<?> catalog() {
@@ -84,6 +88,7 @@ public class MetricsCatalogController {
         return ResponseEntity.ok(Map.of("items", items));
     }
 
+    /** 判断受限身份是否存在至少一个分组内可见的主机节点。 */
     private boolean hasVisibleNode(AuthPrincipal p) {
         for (Node n : nodes.listHostNodes()) {
             if (n.group != null && !n.group.isEmpty() && p.canAccessGroup(n.group)) {
@@ -93,6 +98,7 @@ public class MetricsCatalogController {
         return false;
     }
 
+    /** 判断返回序列中是否至少有一条属于当前身份可见分组的节点。 */
     private boolean anyVisibleSeries(AuthPrincipal p, String target, List<Series> series) {
         for (Series s : series) {
             String name = s.labels().get("node");

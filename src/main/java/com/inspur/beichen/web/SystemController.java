@@ -13,17 +13,25 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+/** 系统级接口：版本、就绪检查、公开状态页、界面设置、Agent 安装信息与密钥校验。 */
 @RestController
 public class SystemController {
 
+    /** 当前服务版本号。 */
     public static final String VERSION = "0.1.0-SNAPSHOT";
 
+    /** 配置文档存储（用于 ui_settings）。 */
     private final ConfigDocumentStore documents;
+    /** 密钥材料，提供配置文档加解密主密钥。 */
     private final KeyMaterial keys;
+    /** Agent 认证配置（安装命令拼接与密钥下发）。 */
     private final LegacyConfig.AgentAuth agentAuth;
+    /** 运行期 Agent 密钥校验器。 */
     private final AgentAuth agentAuthCheck;
+    /** 拨测公开状态服务。 */
     private final DialStatusService dialStatus;
 
+    /** 注入配置文档、密钥、Agent 认证与拨测状态依赖。 */
     public SystemController(ConfigDocumentStore documents, KeyMaterial keys,
                             LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
                             DialStatusService dialStatus) {
@@ -34,6 +42,7 @@ public class SystemController {
         this.dialStatus = dialStatus;
     }
 
+    /** 返回服务名称、版本与构建时间（当前构建时间留空）。 */
     @GetMapping("/api/v1/version")
     public Map<String, Object> version() {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -44,6 +53,7 @@ public class SystemController {
         return body;
     }
 
+    /** 就绪检查：当前实现始终返回 ok。 */
     @GetMapping("/readyz")
     public Map<String, Object> readyz() {
         return Map.of("status", "ok");
@@ -55,6 +65,7 @@ public class SystemController {
         return dialStatus.status();
     }
 
+    /** 读取界面设置 JSON；配置不存在或解析失败时返回默认界面文案。 */
     @GetMapping("/api/v1/ui/settings")
     public Map<String, Object> settings() {
         ConfigDocumentPersister p = new ConfigDocumentPersister(documents, "ui_settings", keys.masterKey(), "json");
@@ -74,6 +85,7 @@ public class SystemController {
         }
     }
 
+    /** 保存界面设置 JSON（需 system:config 权限）；持久化失败抛出 409 由统一异常处理。 */
     @PutMapping("/api/v1/ui/settings")
     @RequirePermission("system:config")
     public Map<String, Object> saveSettings(@RequestBody Map<String, Object> body) {
@@ -87,6 +99,11 @@ public class SystemController {
         }
     }
 
+    /**
+     * 生成 Agent/Edge/Hub 安装命令与模板（需 agent:secret:read 权限）。
+     * serverURL 优先取 X-Forwarded-Proto/Host，再回退到 Host 与本地监听端口；
+     * 启用 Agent 认证时把 --secret 拼进命令并单独返回。
+     */
     @GetMapping("/api/v1/install-info")
     @RequirePermission("agent:secret:read")
     public Map<String, Object> installInfo(jakarta.servlet.http.HttpServletRequest request) {
@@ -120,6 +137,7 @@ public class SystemController {
         return body;
     }
 
+    /** Agent 校验自身密钥是否有效：错误返回 401，正确返回 ok。 */
     @GetMapping("/api/v1/agent/check")
     public org.springframework.http.ResponseEntity<?> agentCheck(
             @RequestHeader(value = "X-Agent-Secret", required = false) String secret) {

@@ -8,20 +8,28 @@ import org.springframework.stereotype.Repository;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
+/** 运维任务与节点能力的状态库存储（ops_tasks / ops_caps 表，任务以 JSON 列存储）。 */
 @Repository
 public class OpsStore {
 
+    /** Agent 回传的任务执行结果。 */
     public record OpsResult(String commandId, String state, String message,
                             Map<String, String> data, String json, long at, long durationMs) {
     }
 
+    /** 任务有效期（30 分钟），过期未领取或未完成将被标记为 expired。 */
     private static final long TASK_TTL_MS = 30 * 60 * 1000L;
+    /** JSON 序列化器。 */
     private static final ObjectMapper OM = new ObjectMapper();
 
+    /** 状态库 JDBC 模板。 */
     private final JdbcTemplate jdbc;
+    /** 任务 ID / 批次号自增计数器（以当前毫秒为起点）。 */
     private final AtomicLong counter = new AtomicLong(System.currentTimeMillis());
+    /** 文件分发内容存储（可空）。 */
     private OpsFileStore files;
 
+    /** 创建 OpsStore 实例，接收JdbcTemplate。 */
     public OpsStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
@@ -31,16 +39,19 @@ public class OpsStore {
         this.files = files;
     }
 
+    /** 创建任务（无批次、无文件快照）。 */
     public OpsTask create(String node, String kind, Map<String, String> params,
                           String operator, String operatorIP, String reason) {
         return create(node, kind, params, operator, operatorIP, reason, "", null);
     }
 
+    /** 创建任务（指定批次、无文件快照）。 */
     public OpsTask create(String node, String kind, Map<String, String> params,
                           String operator, String operatorIP, String reason, String batchId) {
         return create(node, kind, params, operator, operatorIP, reason, batchId, null);
     }
 
+    /** 创建并保存任务：生成 ID 与过期时间，初始状态 queued。 */
     public OpsTask create(String node, String kind, Map<String, String> params,
                           String operator, String operatorIP, String reason, String batchId,
                           OpsFileRecord file) {
@@ -62,10 +73,12 @@ public class OpsStore {
         return t;
     }
 
+    /** 生成新的批次 ID。 */
     public String nextBatchId() {
         return "b" + System.currentTimeMillis() + "-" + counter.incrementAndGet();
     }
 
+    /** 按 ID 读取任务，不存在返回 null。 */
     public OpsTask get(String id) {
         try {
             String json = jdbc.queryForObject("SELECT task_json FROM ops_tasks WHERE id = ?", String.class, id);
@@ -77,10 +90,12 @@ public class OpsStore {
         }
     }
 
+    /** 按节点与状态查询任务列表（默认最多 100 条）。 */
     public List<OpsTask> list(int limit, String node, String state) {
         return list(limit, node, state, null, null);
     }
 
+    /** 按节点、状态、类型、批次组合条件查询任务（按创建时间倒序，limit 限制在 1..500）。 */
     public List<OpsTask> list(int limit, String node, String state, String kind, String batchId) {
         StringBuilder sql = new StringBuilder("SELECT task_json FROM ops_tasks WHERE 1=1");
         List<Object> args = new ArrayList<>();
@@ -113,6 +128,11 @@ public class OpsStore {
         return out;
     }
 
+    /**
+     * 为节点领取一条最早创建的排队任务（仅限 kinds 内的动作）：先清理超时任务，
+     * 再以乐观更新（WHERE state='queued'）标记为 delivered；file.push 任务在此时注入文件内容，
+     * 注入失败则直接判为失败。
+     */
     public OpsTask take(String node, List<String> kinds) {
         if (node == null || kinds == null || kinds.isEmpty()) {
             return null;
@@ -169,6 +189,7 @@ public class OpsStore {
         return t;
     }
 
+    /** 读取文件引用对应的内容并转为下发副本（Base64 编码）；缺失时抛出 IllegalStateException。 */
     private OpsFileBlob loadBlob(String ref) {
         if (ref == null || ref.isBlank()) {
             throw new IllegalStateException("指令缺少文件引用（fileId），无法下发");
@@ -218,6 +239,7 @@ public class OpsStore {
         return false;
     }
 
+    /** 应用 Agent 回传结果：更新状态、消息、数据与耗时；终态任务不再变更。 */
     public void applyResult(OpsResult res) {
         if (res == null || res.commandId() == null || res.commandId().isBlank()) {
             return;
@@ -240,6 +262,7 @@ public class OpsStore {
         save(t);
     }
 
+    /** 取消排队中的任务；非排队状态抛出 IllegalStateException。 */
     public OpsTask cancel(String id, String actor) {
         OpsTask t = get(id);
         if (t == null) {
@@ -256,10 +279,12 @@ public class OpsStore {
         return t;
     }
 
+    /** 按 ID 删除任务记录。 */
     public void delete(String id) {
         jdbc.update("DELETE FROM ops_tasks WHERE id = ?", id);
     }
 
+    /** 将已过期的未终态任务标记为 expired。 */
     public void expireOverdue() {
         long now = System.currentTimeMillis();
         for (OpsTask t : list(500, null, null)) {
@@ -274,6 +299,7 @@ public class OpsStore {
         }
     }
 
+    /** 保存节点声明的支持动作列表。 */
     public void saveCaps(String node, List<String> kinds) {
         if (node == null || node.isBlank()) {
             return;
@@ -289,6 +315,7 @@ public class OpsStore {
         }
     }
 
+    /** 读取节点声明的支持动作列表；无记录或解析失败返回空列表。 */
     public List<String> caps(String node) {
         try {
             String json = jdbc.queryForObject("SELECT kinds FROM ops_caps WHERE node = ?", String.class, node);
@@ -303,6 +330,7 @@ public class OpsStore {
         }
     }
 
+    /** 写入或更新任务记录（按 id 覆盖状态与 JSON 列）。 */
     public void save(OpsTask t) {
         try {
             String json = OM.writeValueAsString(t);

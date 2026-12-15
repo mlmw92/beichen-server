@@ -6,31 +6,40 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 import java.util.regex.Pattern;
 
+/** 运维任务服务：动作校验、单条/批量创建、取消与删除，以及节点能力协商。 */
 @Service
 public class OpsService {
 
+    /** 节点未声明支持该动作（或未放行写操作）。 */
     public static class UnsupportedActionException extends RuntimeException {
+        /** 构造异常，携带String。 */
         public UnsupportedActionException(String message) {
             super(message);
         }
     }
 
+    /** 任务尚未进入终态，不能删除。 */
     public static class NotTerminalException extends RuntimeException {
+        /** 构造异常，携带String。 */
         public NotTerminalException(String message) {
             super(message);
         }
     }
 
+    /** 批量创建结果中的单节点条目。 */
     public record BatchItem(String node, String taskId, String state, boolean ok, String error) {
     }
 
+    /** 批量创建结果。 */
     public record BatchResult(String batchId, String kind, int total, int created, int failed,
                               List<BatchItem> items) {
     }
 
+    /** 取消结果中的单任务条目。 */
     public record CancelItem(String id, String node, boolean ok, String state, String error) {
     }
 
+    /** 取消结果汇总。 */
     public record CancelResult(int cancelled, int failed, List<CancelItem> items) {
     }
 
@@ -38,11 +47,15 @@ public class OpsService {
     public record ValidatedAction(OpsAction action, Map<String, String> params) {
     }
 
+    /** 单次批量最多节点数。 */
     private static final int MAX_BATCH_NODES = 200;
 
+    /** 任务存储。 */
     private final OpsStore store;
+    /** 文件分发内容存储（可空）。 */
     private OpsFileStore files;
 
+    /** 创建 OpsService 实例，接收OpsStore。 */
     public OpsService(OpsStore store) {
         this.store = store;
     }
@@ -54,6 +67,7 @@ public class OpsService {
         this.store.setFileStore(files);
     }
 
+    /** 是否启用了文件分发存储。 */
     public boolean filesEnabled() {
         return files != null;
     }
@@ -66,6 +80,7 @@ public class OpsService {
         return files.save(name, content, by, store::fileRefInUse);
     }
 
+    /** 列出已上传文件；未启用文件存储时返回空列表。 */
     public List<OpsFileRecord> listFiles() {
         return files == null ? List.of() : files.list();
     }
@@ -91,6 +106,7 @@ public class OpsService {
         return rec;
     }
 
+    /** 返回按稳定顺序排序的动作目录。 */
     public List<OpsAction> actions() {
         return OpsCatalog.actions();
     }
@@ -104,6 +120,7 @@ public class OpsService {
         return new ValidatedAction(action, validate(action, params));
     }
 
+    /** 创建单节点任务：校验参数与文件引用，再校验节点能力后写入任务存储。 */
     public OpsTask create(String node, String kind, Map<String, String> params,
                           String actor, String ip, String reason) {
         ValidatedAction checked = validateAction(kind, params);
@@ -118,6 +135,10 @@ public class OpsService {
         return store.create(node, kind, normalized, actor, ip, reason, "", fileRec);
     }
 
+    /**
+     * 批量创建任务：去重节点并限制数量，逐个校验节点能力后创建；
+     * 不支持的节点记录在结果 items 中而不中断整批。
+     */
     public BatchResult createBatch(List<String> nodes, String kind, Map<String, String> params,
                                    String actor, String ip, String reason) {
         ValidatedAction checked = validateAction(kind, params);
@@ -149,6 +170,7 @@ public class OpsService {
         return new BatchResult(batchId, kind, targets.size(), created, targets.size() - created, items);
     }
 
+    /** 按任务 ID 或批次 ID 取消排队中的任务，逐条返回结果。 */
     public CancelResult cancel(List<String> ids, String batchId, String actor) {
         List<OpsTask> targets = new ArrayList<>();
         if (batchId != null && !batchId.isBlank()) {
@@ -179,6 +201,7 @@ public class OpsService {
         return new CancelResult(cancelled, failed, items);
     }
 
+    /** 删除已结束的任务；未结束抛 NotTerminalException。 */
     public void delete(String id) {
         OpsTask t = store.get(id);
         if (t == null) {
@@ -190,6 +213,7 @@ public class OpsService {
         store.delete(id);
     }
 
+    /** 校验节点已声明支持该动作；否则抛出带指引信息的 UnsupportedActionException。 */
     public void checkSupport(String node, OpsAction action) {
         List<String> caps = store.caps(node);
         if (caps.isEmpty()) {
@@ -214,6 +238,7 @@ public class OpsService {
                 action.title() + "」（已声明：" + String.join(" / ", caps) + "）");
     }
 
+    /** 校验参数：拒绝未知参数，按规格检查必填与正则，返回仅含规格参数的归一化映射。 */
     private static Map<String, String> validate(OpsAction action, Map<String, String> params) {
         Map<String, String> in = params == null ? Map.of() : params;
         for (String key : in.keySet()) {
@@ -241,6 +266,7 @@ public class OpsService {
         return out;
     }
 
+    /** 节点列表去空白、去重并保持原顺序。 */
     private static List<String> dedupe(List<String> nodes) {
         Set<String> seen = new LinkedHashSet<>();
         for (String node : nodes == null ? List.<String>of() : nodes) {
@@ -251,18 +277,22 @@ public class OpsService {
         return new ArrayList<>(seen);
     }
 
+    /** 由 Agent 上报响应领取一条排队任务。 */
     public OpsTask take(String node, List<String> kinds) {
         return store.take(node, kinds);
     }
 
+    /** 应用 Agent 回传的任务执行结果。 */
     public void applyResult(OpsStore.OpsResult result) {
         store.applyResult(result);
     }
 
+    /** 保存节点声明的动作能力。 */
     public void saveCaps(String node, List<String> kinds) {
         store.saveCaps(node, kinds);
     }
 
+    /** 暴露任务存储（接口层查询与取消使用）。 */
     public OpsStore store() {
         return store;
     }

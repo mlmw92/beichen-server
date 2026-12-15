@@ -338,13 +338,16 @@ public final class MetricCatalog {
         CATEGORY_TITLES.put("clickhouse", "ClickHouse");
     }
 
+    /** 工具类不允许实例化。 */
     private MetricCatalog() {
     }
 
+    /** 返回全部指标元数据（只读列表）。 */
     public static List<MetricMeta> all() {
         return ALL;
     }
 
+    /** 按指标名精确查找元数据；不存在返回 null。 */
     public static MetricMeta find(String name) {
         for (MetricMeta m : ALL) {
             if (m.name().equals(name)) {
@@ -363,6 +366,7 @@ public final class MetricCatalog {
         return out;
     }
 
+    /** 返回按字典序排序的分类 key 列表。 */
     public static List<String> sortedCategories() {
         return new ArrayList<>(listByCategory().keySet());
     }
@@ -382,6 +386,7 @@ public final class MetricCatalog {
         return out;
     }
 
+    /** 返回分类中文名；未登记的分类回退为 key 本身。 */
     public static String categoryTitle(String key) {
         return CATEGORY_TITLES.getOrDefault(key, key);
     }

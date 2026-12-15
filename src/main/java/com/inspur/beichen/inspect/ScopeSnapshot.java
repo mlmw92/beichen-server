@@ -17,21 +17,28 @@ import java.util.Set;
  */
 public class ScopeSnapshot {
 
+    /** 模式：不限。 */
     public static final String MODE_ALL = "all";
+    /** 模式：受限。 */
     public static final String MODE_LIMITED = "limited";
 
+    /** 节点维度模式（all / limited）。 */
     public String nodeMode = MODE_ALL;
     /** null 表示该维度不限；非 null（可能是空列表）表示受限。 */
     public List<String> nodes;
+    /** 业务标签维度模式（all / limited）。 */
     public String assetMode = MODE_ALL;
+    /** 允许的业务标签选择器；null 表示不限。 */
     public List<ScopeLabel> labels;
 
+    /** 构造两个维度均不限的快照。 */
     public static ScopeSnapshot all() {
         ScopeSnapshot s = new ScopeSnapshot();
         s.normalize();
         return s;
     }
 
+    /** 构造仅允许指定节点的快照。 */
     public static ScopeSnapshot limitedNodes(List<String> nodes) {
         ScopeSnapshot s = new ScopeSnapshot();
         s.nodeMode = MODE_LIMITED;
@@ -40,6 +47,7 @@ public class ScopeSnapshot {
         return s;
     }
 
+    /** 构造仅允许指定业务标签的快照。 */
     public static ScopeSnapshot limitedLabels(List<ScopeLabel> labels) {
         ScopeSnapshot s = new ScopeSnapshot();
         s.assetMode = MODE_LIMITED;
@@ -56,6 +64,7 @@ public class ScopeSnapshot {
         return MODE_ALL.equalsIgnoreCase(mode.trim()) ? MODE_ALL : MODE_LIMITED;
     }
 
+    /** 规范化模式与清单：all 时清空清单，limited 时去重排序。 */
     public void normalize() {
         nodeMode = normalizeMode(nodeMode);
         if (nodeMode.isEmpty()) {
@@ -116,6 +125,7 @@ public class ScopeSnapshot {
         return MODE_LIMITED.equals(assetMode) && (labels == null || labels.isEmpty());
     }
 
+    /** 深拷贝并规范化快照。 */
     private static ScopeSnapshot copy(ScopeSnapshot s) {
         ScopeSnapshot out = new ScopeSnapshot();
         if (s != null) {
@@ -128,6 +138,7 @@ public class ScopeSnapshot {
         return out;
     }
 
+    /** 去重并去除空白节点名。 */
     private static List<String> dedup(List<String> in) {
         Set<String> seen = new LinkedHashSet<>();
         if (in != null) {
@@ -140,6 +151,7 @@ public class ScopeSnapshot {
         return new ArrayList<>(seen);
     }
 
+    /** 去重并排序标签选择器，过滤空键/空值。 */
     private static List<ScopeLabel> dedupLabels(List<ScopeLabel> in) {
         Set<String> seen = new LinkedHashSet<>();
         List<ScopeLabel> out = new ArrayList<>();
@@ -161,6 +173,7 @@ public class ScopeSnapshot {
         return out;
     }
 
+    /** 两个节点清单求交集（null 表示该侧不限，直接返回另一侧）。 */
     private static List<String> intersectStrings(List<String> a, List<String> b) {
         if (a == null) {
             return new ArrayList<>(b == null ? List.of() : b);
@@ -177,6 +190,7 @@ public class ScopeSnapshot {
         return out;
     }
 
+    /** 两个标签清单求交集（null 表示该侧不限，直接返回另一侧）。 */
     private static List<ScopeLabel> intersectLabels(List<ScopeLabel> a, List<ScopeLabel> b) {
         if (a == null) {
             return new ArrayList<>(b == null ? List.of() : b);

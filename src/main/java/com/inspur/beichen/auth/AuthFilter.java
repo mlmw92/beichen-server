@@ -10,16 +10,25 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.util.Optional;
 
+/** 登录认证过滤器：从 Bearer 头或 Cookie 解析令牌并把身份写入请求属性。 */
 public class AuthFilter extends OncePerRequestFilter {
 
+    /** 请求属性键：保存当前请求的 AuthPrincipal。 */
     public static final String PRINCIPAL_ATTR = "beichen.principal";
 
+    /** 认证服务。 */
     private final AuthService auth;
 
+    /** 注入认证服务。 */
     public AuthFilter(AuthService auth) {
         this.auth = auth;
     }
 
+    /**
+     * 认证未启用时注入 superAdmin 并放行；公开路径直接放行；
+     * 其余请求依次从 Authorization Bearer 与 yingzhao_token Cookie 取令牌校验，
+     * 失败返回 401 JSON。
+     */
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
@@ -53,6 +62,7 @@ public class AuthFilter extends OncePerRequestFilter {
         chain.doFilter(request, response);
     }
 
+    /** 从 Authorization: Bearer 头提取令牌；缺失或空白返回 null。 */
     private static String bearer(HttpServletRequest request) {
         String h = request.getHeader("Authorization");
         if (h == null || !h.startsWith("Bearer ")) {
@@ -62,6 +72,7 @@ public class AuthFilter extends OncePerRequestFilter {
         return token.isEmpty() ? null : token;
     }
 
+    /** 判断请求是否免登录：登录、健康检查、公开状态/界面设置、Agent 上报与分发、静态前端等。 */
     private static boolean isPublic(HttpServletRequest request) {
         String path = request.getRequestURI();
         String method = request.getMethod();

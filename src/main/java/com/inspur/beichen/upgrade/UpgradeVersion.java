@@ -7,6 +7,7 @@ final class UpgradeVersion {
     record SemanticVersion(int major, int minor, int patch, String pre) {
     }
 
+    /** 工具类，禁止实例化。 */
     private UpgradeVersion() {
     }
 

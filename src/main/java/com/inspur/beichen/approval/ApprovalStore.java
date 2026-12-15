@@ -19,33 +19,49 @@ import java.util.function.LongSupplier;
  */
 public class ApprovalStore {
 
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "approvals";
+    /** 状态：待审批。 */
     public static final String STATE_PENDING = "pending";
+    /** 状态：已批准（待执行）。 */
     public static final String STATE_APPROVED = "approved";
+    /** 状态：已执行。 */
     public static final String STATE_EXECUTED = "executed";
+    /** 状态：执行失败。 */
     public static final String STATE_FAILED = "failed";
+    /** 状态：已驳回。 */
     public static final String STATE_REJECTED = "rejected";
+    /** 状态：申请人已撤回。 */
     public static final String STATE_CANCELLED = "cancelled";
+    /** 状态：超时失效。 */
     public static final String STATE_EXPIRED = "expired";
 
+    /** 默认有效期（30 分钟）。 */
     public static final long DEFAULT_TTL_MS = 30 * 60_000L;
+    /** 默认保留上限。 */
     public static final int DEFAULT_LIMIT = 500;
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(ApprovalStore.class);
+    /** JSON 序列化器。 */
     private static final ObjectMapper OM = new ObjectMapper();
 
+    /** 审批异常类别，用于接口层映射 HTTP 状态。 */
     public enum Error {
         NOT_FOUND, SELF_APPROVAL, NOT_PENDING, EXPIRED, NOT_REQUESTER
     }
 
+    /** 审批状态机异常。 */
     public static class ApprovalException extends RuntimeException {
         private final Error kind;
 
+        /** 构造异常，携带Error、String。 */
         public ApprovalException(Error kind, String message) {
             super(message);
             this.kind = kind;
         }
 
+        /** 异常类别。 */
         public Error kind() {
             return kind;
         }
@@ -53,64 +69,86 @@ public class ApprovalStore {
 
     /** 列表过滤条件；资源范围由接口层另外施加。 */
     public static class Filter {
+        /** 状态过滤。 */
         public String state;
+        /** 申请人过滤。 */
         public String requester;
+        /** 排除的申请人。 */
         public String excludeRequester;
+        /** 返回条数上限。 */
         public int limit;
 
+        /** 设置状态过滤。 */
         public Filter state(String value) {
             this.state = value;
             return this;
         }
 
+        /** 设置申请人过滤。 */
         public Filter requester(String value) {
             this.requester = value;
             return this;
         }
 
+        /** 设置排除申请人。 */
         public Filter excludeRequester(String value) {
             this.excludeRequester = value;
             return this;
         }
 
+        /** 设置条数上限。 */
         public Filter limit(int value) {
             this.limit = value;
             return this;
         }
     }
 
+    /** 持久化快照结构。 */
     private static class Snapshot {
+        /** 审批单列表。 */
         public List<ApprovalRequest> requests = new ArrayList<>();
+        /** 序号。 */
         public long seq;
     }
 
+    /** 审批单内存索引（按 ID）。 */
     private final Map<String, ApprovalRequest> requests = new LinkedHashMap<>();
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** 时钟。 */
     private final LongSupplier now;
+    /** 已分配的最大序号。 */
     private long seq;
+    /** 保留上限。 */
     private int limit = DEFAULT_LIMIT;
+    /** 加载错误信息。 */
     private String loadError;
 
+    /** 创建 ApprovalStore 实例，接收ConfigDocumentPersister。 */
     public ApprovalStore(ConfigDocumentPersister persister) {
         this(persister, System::currentTimeMillis);
     }
 
+    /** 创建 ApprovalStore 实例，接收ConfigDocumentPersister、LongSupplier。 */
     public ApprovalStore(ConfigDocumentPersister persister, LongSupplier now) {
         this.persister = persister;
         this.now = now == null ? System::currentTimeMillis : now;
         load();
     }
 
+    /** 返回加载错误信息。 */
     public String loadError() {
         return loadError;
     }
 
+    /** 设置保留上限（仅接受正数）。 */
     public void setLimit(int value) {
         if (value > 0) {
             limit = value;
         }
     }
 
+    /** 加载审批单文档；读取或解析失败时记录错误并禁止后续写入，避免覆盖原数据。 */
     private void load() {
         byte[] data;
         try {
@@ -142,6 +180,7 @@ public class ApprovalStore {
         }
     }
 
+    /** 持久化审批单快照（按创建时间排序）；加载失败状态下跳过写入。 */
     private void save() {
         if (loadError != null) {
             LOG.error("审批单存储处于读取失败状态，已跳过写入: {}", loadError);
@@ -162,6 +201,7 @@ public class ApprovalStore {
         }
     }
 
+    /** 登记审批单：生成 ID 与过期时间、置为 pending，并按上限淘汰最老终态单。 */
     public synchronized ApprovalRequest create(ApprovalRequest req, long ttlMillis) {
         if (ttlMillis <= 0) {
             ttlMillis = DEFAULT_TTL_MS;
@@ -186,11 +226,13 @@ public class ApprovalStore {
         return req;
     }
 
+    /** 按 ID 读取审批单副本，不存在返回 null。 */
     public synchronized ApprovalRequest get(String id) {
         ApprovalRequest r = requests.get(id);
         return r == null ? null : r.copy();
     }
 
+    /** 按条件列出审批单副本（超时 pending 先呈现为 expired），按创建时间倒序。 */
     public List<ApprovalRequest> list(Filter f) {
         Filter filter = f == null ? new Filter() : f;
         long current = now.getAsLong();
@@ -223,6 +265,7 @@ public class ApprovalStore {
         return out.size() > cap ? new ArrayList<>(out.subList(0, cap)) : out;
     }
 
+    /** 统计符合条件的审批单数量。 */
     public int count(Filter f) {
         return list(f).size();
     }
@@ -340,6 +383,7 @@ public class ApprovalStore {
         }
     }
 
+    /** 是否为终态（已执行/失败/驳回/撤回/过期）。 */
     public static boolean terminal(String state) {
         return STATE_EXECUTED.equals(state) || STATE_FAILED.equals(state)
                 || STATE_REJECTED.equals(state) || STATE_CANCELLED.equals(state)

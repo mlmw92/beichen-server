@@ -24,13 +24,19 @@ import java.util.Map;
 @RestController
 public class AlertQueryController {
 
+    /** 最近事件默认条数。 */
     private static final int DEFAULT_LIMIT = 100;
 
+    /** 告警事件存储。 */
     private final AlertEventStore events;
+    /** 规则存储。 */
     private final RuleStore rules;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** 处置状态存储（可选注入）。 */
     private AckStore acks;
 
+    /** 创建 AlertQueryController 实例，接收AlertEventStore、RuleStore、NodeRegistry。 */
     public AlertQueryController(AlertEventStore events, RuleStore rules, NodeRegistry nodes) {
         this.events = events;
         this.rules = rules;
@@ -43,6 +49,7 @@ public class AlertQueryController {
         this.acks = acks;
     }
 
+    /** 查询告警事件：state=active/firing 返回待处理活跃事件，否则返回最近事件。 */
     @GetMapping("/api/v1/alerts")
     @RequirePermission("alerts:read")
     public Map<String, Object> list(@RequestParam(required = false) String hostname,
@@ -80,6 +87,7 @@ public class AlertQueryController {
         return Map.of("alerts", out);
     }
 
+    /** 判断节点是否在主体可访问分组内。 */
     private boolean visible(AuthPrincipal principal, String node) {
         if (principal == null || principal.isGlobal()) {
             return true;
@@ -88,6 +96,7 @@ public class AlertQueryController {
         return principal.canAccessGroup(group);
     }
 
+    /** 为无 ID 的事件派生稳定 ID（ruleId|node|instance）。 */
     private static AlertEvent withStableId(AlertEvent ev) {
         if (!ev.id().isEmpty()) {
             return ev;

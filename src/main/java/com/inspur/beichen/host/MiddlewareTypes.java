@@ -10,6 +10,7 @@ import java.util.Map;
  */
 public final class MiddlewareTypes {
 
+    /** 类型 key -> 显示名（保持插入顺序）。 */
     private static final Map<String, String> TYPES = new LinkedHashMap<>();
     /** 各类中间件的存活指标名，逐项对照 Go 版 mwreg.builtinTypes.UpMetric。 */
     private static final Map<String, String> UP_METRICS = new LinkedHashMap<>();
@@ -50,17 +51,21 @@ public final class MiddlewareTypes {
         UP_METRICS.put("zookeeper", "zookeeper_instance_up");
     }
 
+    /** 工具类，禁止实例化。 */
     private MiddlewareTypes() {
     }
 
+    /** 返回按稳定顺序排列的中间件类型 key 列表。 */
     public static List<String> keys() {
         return List.copyOf(TYPES.keySet());
     }
 
+    /** 返回类型 key 到显示名的只读映射。 */
     public static Map<String, String> labels() {
         return Map.copyOf(TYPES);
     }
 
+    /** 判断类型 key 是否为内置类型。 */
     public static boolean known(String key) {
         return key != null && TYPES.containsKey(key);
     }

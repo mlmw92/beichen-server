@@ -28,15 +28,22 @@ import java.util.Map;
 @RestController
 public class ApprovalController {
 
+    /** 审批结论请求体（驳回必填理由）。 */
     public record Decision(String note) {
     }
 
+    /** 审批单存储。 */
     private final ApprovalStore store;
+    /** 审批配置存储。 */
     private final ApprovalConfigStore configStore;
+    /** 批准后执行器。 */
     private final ApprovalExecutor executor;
+    /** 节点注册表（资源范围过滤）。 */
     private final NodeRegistry nodes;
+    /** 审计存储。 */
     private final AuditStore audit;
 
+    /** 构造器，注入审批存储、配置存储、执行器、节点注册表与审计存储。 */
     public ApprovalController(ApprovalStore store, ApprovalConfigStore configStore,
                               ApprovalExecutor executor, NodeRegistry nodes, AuditStore audit) {
         this.store = store;
@@ -46,6 +53,10 @@ public class ApprovalController {
         this.audit = audit;
     }
 
+    /**
+     * 审批单列表：box=mine 看自己提交的，否则默认看别人提交的待审批单；
+     * 先清理超时单，再按资源范围过滤。
+     */
     @GetMapping("/api/v1/approvals")
     @RequirePermission("approval:read")
     public ResponseEntity<?> list(@RequestParam(required = false) String box,
@@ -82,6 +93,7 @@ public class ApprovalController {
         return ResponseEntity.ok(body);
     }
 
+    /** 审批单详情（按资源范围校验可见性）。 */
     @GetMapping("/api/v1/approvals/{id}")
     @RequirePermission("approval:read")
     public ResponseEntity<?> get(@PathVariable String id,
@@ -96,6 +108,10 @@ public class ApprovalController {
                         System.currentTimeMillis())));
     }
 
+    /**
+     * 批准审批单并立即执行：校验审批权限与动作本身权限，落决定后按申请内容执行，
+     * 再记录执行结果与审计；执行失败仍返回审批单并附带错误信息。
+     */
     @PostMapping("/api/v1/approvals/{id}/approve")
     @RequirePermission("approval:approve")
     public ResponseEntity<?> approve(@PathVariable String id,
@@ -166,6 +182,7 @@ public class ApprovalController {
         return ResponseEntity.ok(resp);
     }
 
+    /** 驳回审批单（必须填写理由）。 */
     @PostMapping("/api/v1/approvals/{id}/reject")
     @RequirePermission("approval:approve")
     public ResponseEntity<?> reject(@PathVariable String id,
@@ -197,6 +214,7 @@ public class ApprovalController {
                 ApprovalViews.view(decided, username(principal), System.currentTimeMillis())));
     }
 
+    /** 申请人撤回自己的待审批申请。 */
     @PostMapping("/api/v1/approvals/{id}/cancel")
     @RequirePermission("approval:read")
     public ResponseEntity<?> cancel(@PathVariable String id,
@@ -220,6 +238,7 @@ public class ApprovalController {
                 ApprovalViews.view(cancelled, actor, System.currentTimeMillis())));
     }
 
+    /** 返回当前审批配置与可用入口清单。 */
     @GetMapping("/api/v1/approvals/config")
     @RequirePermission("approval:read")
     public ResponseEntity<?> config() {
@@ -229,6 +248,7 @@ public class ApprovalController {
         return ResponseEntity.ok(body);
     }
 
+    /** 保存审批配置：先校验入口名合法，再归一化保存并记录审计。 */
     @PutMapping("/api/v1/approvals/config")
     @RequirePermission("approval:manage")
     public ResponseEntity<?> saveConfig(@RequestBody ApprovalConfig cfg,
@@ -249,6 +269,7 @@ public class ApprovalController {
         return ResponseEntity.ok(Map.of("config", saved));
     }
 
+    /** 校验审批人是否具备批准该动作所需权限（approval:approve 及动作本身权限）。 */
     private ResponseEntity<?> canApprove(AuthPrincipal principal, ApprovalRequest req,
                                          HttpServletRequest request) {
         if (principal == null) {
@@ -267,6 +288,7 @@ public class ApprovalController {
                 "permission", perm));
     }
 
+    /** 将存储层审批异常映射为 HTTP 状态码，并对自批尝试留审计。 */
     private ResponseEntity<?> mapError(ApprovalStore.ApprovalException e, AuthPrincipal principal,
                                        HttpServletRequest request) {
         return switch (e.kind()) {
@@ -281,6 +303,7 @@ public class ApprovalController {
         };
     }
 
+    /** 记录审批相关操作审计（失败不阻断流程）。 */
     private void recordDecision(HttpServletRequest request, AuthPrincipal principal, String action,
                                 String detail, boolean succeeded) {
         if (audit == null) {
@@ -303,6 +326,7 @@ public class ApprovalController {
         }
     }
 
+    /** 审批单全部目标节点都须在主体可访问分组内。 */
     private boolean inScope(AuthPrincipal principal, ApprovalRequest req) {
         if (principal == null || principal.isGlobal()) {
             return true;
@@ -320,10 +344,12 @@ public class ApprovalController {
         return true;
     }
 
+    /** 读取主体用户名，空安全。 */
     private static String username(AuthPrincipal principal) {
         return principal == null || principal.username() == null ? "" : principal.username();
     }
 
+    /** 构造可用入口视图（value/label/permission）。 */
     private static List<Map<String, String>> entryViews() {
         List<Map<String, String>> out = new ArrayList<>();
         for (String entry : ApprovalConfig.knownEntries()) {
@@ -336,6 +362,7 @@ public class ApprovalController {
         return out;
     }
 
+    /** 找出配置中不认识的入口名（内置入口或 ops:<已知动作名> 之外的值）。 */
     static List<String> unknownEntries(List<String> entries) {
         List<String> bad = new ArrayList<>();
         if (entries == null) {

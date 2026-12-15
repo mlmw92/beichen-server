@@ -35,18 +35,32 @@ import java.util.function.Consumer;
 public class Notifier implements Consumer<AlertEvent> {
 
     private static final Logger LOG = LoggerFactory.getLogger(Notifier.class);
+    /** 通知文本中的时间格式（系统时区）。 */
     private static final DateTimeFormatter TIME = DateTimeFormatter
             .ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
+    /** JSON 序列化器。 */
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** HTTP 连接与请求超时时间。 */
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
+    /** 通知渠道配置存储。 */
     private final NotifyStore store;
+    /** HTTP 客户端，用于 Webhook 与机器人推送。 */
     private final HttpClient http;
+    /** 邮件发送传输层。 */
     private final MailTransport mail;
+    /** 异步派发线程池。 */
     private final Executor executor;
+    /** 事件管道（可选），用于标签改写与消息模板渲染。 */
     private PipelineStore pipeline;
+    /** 分组配置（可选），用于收敛判定。 */
     private GroupingStore grouping;
 
+    /**
+     * 构造通知器，使用默认 HTTP 客户端、SMTP 传输与后台线程池。
+     *
+     * @param store 通知配置存储
+     */
     public Notifier(NotifyStore store) {
         this(store, HttpClient.newBuilder()
                         .version(HttpClient.Version.HTTP_1_1)
@@ -55,6 +69,14 @@ public class Notifier implements Consumer<AlertEvent> {
                 new SmtpMailTransport(), defaultExecutor());
     }
 
+    /**
+     * 测试与依赖注入用构造器。
+     *
+     * @param store    通知配置存储
+     * @param http     HTTP 客户端
+     * @param mail     邮件传输层
+     * @param executor 异步执行器
+     */
     Notifier(NotifyStore store, HttpClient http, MailTransport mail, Executor executor) {
         this.store = store;
         this.http = http;
@@ -72,19 +94,23 @@ public class Notifier implements Consumer<AlertEvent> {
         this.grouping = grouping;
     }
 
+    /** 若注入了管道则应用 relabel/enrich，否则原样返回。 */
     private AlertEvent applyPipeline(AlertEvent event) {
         return pipeline == null ? event : pipeline.apply(event);
     }
 
+    /** 渲染指定渠道的消息模板，未注入管道时返回原消息。 */
     private String render(AlertEvent event, String channel) {
         return pipeline == null ? event.message() : pipeline.renderMessage(event, channel);
     }
 
+    /** 返回消息按渠道模板渲染后的事件副本；消息未变化时复用原对象。 */
     private AlertEvent forChannel(AlertEvent event, String channel) {
         String message = render(event, channel);
         return message.equals(event.message()) ? event : event.toBuilder().message(message).build();
     }
 
+    /** 创建守护线程通知线程池（2 线程，线程名 alert-notify）。 */
     private static Executor defaultExecutor() {
         return Executors.newFixedThreadPool(2, r -> {
             Thread t = new Thread(r, "alert-notify");
@@ -215,6 +241,7 @@ public class Notifier implements Consumer<AlertEvent> {
         return first;
     }
 
+    /** 按渠道名派发单条告警；渠道未启用或未知时跳过。 */
     private void sendOne(NotifyConfig cfg, String channel, AlertEvent out) throws Exception {
         switch (channel) {
             case "email" -> {
@@ -267,12 +294,14 @@ public class Notifier implements Consumer<AlertEvent> {
         sendEmail(cfg.email, test);
     }
 
+    /** 发送分组告警邮件。 */
     private void sendGroupEmail(NotifyConfig.Email cfg, List<AlertEvent> events,
                                 int headCount) throws Exception {
         String subject = "[监控告警][分组] 共 " + events.size() + " 条";
         mail.send(cfg, subject, groupText(events, headCount));
     }
 
+    /** 发送分组告警到全部 Webhook 地址（JSON 信封含 group/count/events）。 */
     private void sendGroupWebhook(NotifyConfig.Webhook cfg, List<AlertEvent> events) throws Exception {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("group", true);
@@ -284,6 +313,7 @@ public class Notifier implements Consumer<AlertEvent> {
         }
     }
 
+    /** 发送分组告警到钉钉机器人（markdown 消息，支持加签与 @手机号）。 */
     private void sendGroupDingTalk(NotifyConfig.DingTalk cfg, List<AlertEvent> events,
                                    int headCount) throws Exception {
         long ts = System.currentTimeMillis();
@@ -309,6 +339,7 @@ public class Notifier implements Consumer<AlertEvent> {
         }
     }
 
+    /** 发送分组告警到飞书机器人（text 消息，支持签名校验）。 */
     private void sendGroupFeishu(NotifyConfig.Feishu cfg, List<AlertEvent> events,
                                  int headCount) throws Exception {
         long ts = System.currentTimeMillis() / 1000;
@@ -327,6 +358,7 @@ public class Notifier implements Consumer<AlertEvent> {
         }
     }
 
+    /** 发送分组告警到企业微信机器人（text 消息，支持 @成员）。 */
     private void sendGroupWeCom(NotifyConfig.WeCom cfg, List<AlertEvent> events,
                                 int headCount) throws Exception {
         Map<String, Object> content = new LinkedHashMap<>();
@@ -343,6 +375,7 @@ public class Notifier implements Consumer<AlertEvent> {
         }
     }
 
+    /** 生成分组告警纯文本：逐条列出前 headCount 条并带上描述（含收敛摘要），其余省略。 */
     private static String groupText(List<AlertEvent> events, int headCount) {
         int limit = headCount <= 0 ? 5 : Math.min(headCount, events.size());
         StringBuilder text = new StringBuilder("[监控告警] 分组告警，共 ")
@@ -363,6 +396,7 @@ public class Notifier implements Consumer<AlertEvent> {
         return text.toString();
     }
 
+    /** 发送单条告警邮件。 */
     private void sendEmail(NotifyConfig.Email cfg, AlertEvent event) throws Exception {
         String subject = "[监控告警][" + severityLabel(event.severity()) + "] " + event.ruleName();
         String body = "告警事件\n"
@@ -378,6 +412,7 @@ public class Notifier implements Consumer<AlertEvent> {
         mail.send(cfg, subject, body);
     }
 
+    /** 把告警事件 JSON 推送到全部 Webhook 地址。 */
     private void sendWebhook(NotifyConfig.Webhook cfg, AlertEvent event) throws Exception {
         String payload = JSON.writeValueAsString(event);
         for (String url : cfg.urls) {
@@ -385,6 +420,7 @@ public class Notifier implements Consumer<AlertEvent> {
         }
     }
 
+    /** 发送单条告警到钉钉机器人（markdown 消息）。 */
     private void sendDingTalk(NotifyConfig.DingTalk cfg, AlertEvent event) throws Exception {
         long ts = System.currentTimeMillis();
         String sign = cfg.secret == null || cfg.secret.isEmpty()
@@ -408,6 +444,7 @@ public class Notifier implements Consumer<AlertEvent> {
         }
     }
 
+    /** 发送单条告警到飞书机器人（text 消息）。 */
     private void sendFeishu(NotifyConfig.Feishu cfg, AlertEvent event) throws Exception {
         long ts = System.currentTimeMillis() / 1000;
         String sign = cfg.secret == null || cfg.secret.isEmpty()
@@ -425,6 +462,7 @@ public class Notifier implements Consumer<AlertEvent> {
         }
     }
 
+    /** 发送单条告警到企业微信机器人（text 消息）。 */
     private void sendWeCom(NotifyConfig.WeCom cfg, AlertEvent event) throws Exception {
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("content", alertText(event));
@@ -471,12 +509,14 @@ public class Notifier implements Consumer<AlertEvent> {
         }
     }
 
+    /** 用 HmacSHA256 计算签名并 Base64 编码。 */
     private static String hmacBase64(String secret, String data) throws Exception {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
         return Base64.getEncoder().encodeToString(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
     }
 
+    /** 生成单条告警纯文本（飞书/企业微信使用）。 */
     private static String alertText(AlertEvent e) {
         return "[监控告警] 级别:" + e.severity() + " 状态:" + e.state() + "\n"
                 + "节点: " + e.node() + "\n"
@@ -488,6 +528,7 @@ public class Notifier implements Consumer<AlertEvent> {
                 + "描述: " + e.message();
     }
 
+    /** 生成单条告警 Markdown 文本（钉钉使用）。 */
     private static String alertMarkdown(AlertEvent e) {
         return "### 监控告警\n"
                 + "> **级别**: " + e.severity() + "  **状态**: " + e.state() + "\n"
@@ -500,6 +541,7 @@ public class Notifier implements Consumer<AlertEvent> {
                 + "> **描述**: " + e.message();
     }
 
+    /** 告警级别中文标签，未知级别原样返回。 */
     private static String severityLabel(String severity) {
         return switch (severity) {
             case "critical" -> "紧急";
@@ -509,6 +551,7 @@ public class Notifier implements Consumer<AlertEvent> {
         };
     }
 
+    /** 告警状态中文标签。 */
     private static String stateLabel(String state) {
         return switch (state) {
             case AlertEvent.STATE_FIRING -> "告警中";
@@ -517,14 +560,17 @@ public class Notifier implements Consumer<AlertEvent> {
         };
     }
 
+    /** 空 IP 显示为短横线。 */
     private static String ipOrDash(String ip) {
         return ip == null || ip.isEmpty() ? "-" : ip;
     }
 
+    /** 数值格式化为两位小数（固定 Locale 避免千分位差异）。 */
     private static String number(double value) {
         return String.format(Locale.ROOT, "%.2f", value);
     }
 
+    /** 毫秒时间戳格式化为可读时间，0 返回空字符串。 */
     private static String time(long millis) {
         return millis == 0 ? "" : TIME.format(Instant.ofEpochMilli(millis));
     }

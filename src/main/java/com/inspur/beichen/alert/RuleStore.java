@@ -31,32 +31,61 @@ public class RuleStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(RuleStore.class);
 
+    /** 规则配置文档命名空间。 */
     public static final String NAMESPACE = "alert_rules";
+    /** 内置规则播种记录命名空间。 */
     public static final String SEED_NAMESPACE = "alert_rules_seed";
 
     /** 规则不存在（更新/删除时）。 */
     public static class NotFoundException extends RuntimeException {
+        /** 构造异常。 */
         public NotFoundException() {
             super("rule not found");
         }
     }
 
+    /**
+     * 导入结果统计。
+     *
+     * @param created 新建规则数
+     * @param updated 更新规则数
+     */
     public record ImportResult(int created, int updated) {
     }
 
+    /** 规则配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** 播种记录持久化器。 */
     private final ConfigDocumentPersister seedPersister;
+    /** 时钟源。 */
     private final LongSupplier clock;
+    /** 规则文档 YAML 序列化器（小写命名、大小写不敏感读取）。 */
     private final YAMLMapper yaml;
 
+    /** 内存中的规则表，键为规则 ID。 */
     private final Map<String, AlertRule> rules = new LinkedHashMap<>();
+    /** 规则文档是否尚不存在（全新安装判定）。 */
     private boolean docMissing;
+    /** 读取/解析失败原因；非空时禁止写入以免覆盖原数据。 */
     private RuntimeException loadError;
 
+    /**
+     * 使用系统时钟构造存储。
+     *
+     * @param persister     规则配置持久化器
+     * @param seedPersister 播种记录持久化器
+     */
     public RuleStore(ConfigDocumentPersister persister, ConfigDocumentPersister seedPersister) {
         this(persister, seedPersister, System::currentTimeMillis);
     }
 
+    /**
+     * 构造存储并加载规则、执行默认规则播种。
+     *
+     * @param persister     规则配置持久化器
+     * @param seedPersister 播种记录持久化器
+     * @param clock         时钟源
+     */
     public RuleStore(ConfigDocumentPersister persister, ConfigDocumentPersister seedPersister,
                      LongSupplier clock) {
         this.persister = persister;
@@ -70,6 +99,7 @@ public class RuleStore {
         seedDefaults();
     }
 
+    /** 从配置文档加载规则；读取或解析失败时记录 loadError 并禁止后续写入。 */
     private void load() {
         byte[] data;
         try {
@@ -100,6 +130,7 @@ public class RuleStore {
         }
     }
 
+    /** 按播种记录补充尚未播种过的内置规则，避免用户删除的内置规则被复活。 */
     private void seedDefaults() {
         if (loadError != null) {
             return;
@@ -167,6 +198,7 @@ public class RuleStore {
         saveSeedMarker(seedNames);
     }
 
+    /** 持久化已播种规则名列表；失败只记录告警。 */
     private void saveSeedMarker(List<String> names) {
         try {
             seedPersister.save(yaml.writeValueAsBytes(names), "system");
@@ -175,12 +207,14 @@ public class RuleStore {
         }
     }
 
+    /** 若加载失败则抛出异常，阻止写入覆盖原有文档。 */
     private void requireWritable() {
         if (loadError != null) {
             throw new IllegalStateException("规则存储读取失败，已禁止写入", loadError);
         }
     }
 
+    /** 把当前全部规则按创建时间倒序写回配置文档。 */
     private void persist() {
         List<AlertRule> list = new ArrayList<>(rules.values());
         sortByCreatedDesc(list);
@@ -191,6 +225,7 @@ public class RuleStore {
         }
     }
 
+    /** 按创建时间倒序、再按 ID 倒序排列规则。 */
     private static void sortByCreatedDesc(List<AlertRule> list) {
         list.sort(Comparator.comparingLong(AlertRule::createdAt).reversed()
                 .thenComparing(Comparator.comparing(AlertRule::id).reversed()));
@@ -203,6 +238,7 @@ public class RuleStore {
         return out;
     }
 
+    /** 按 ID 查询单条规则。 */
     public synchronized Optional<AlertRule> get(String id) {
         return Optional.ofNullable(rules.get(id));
     }
@@ -218,6 +254,7 @@ public class RuleStore {
         return created;
     }
 
+    /** 更新已存在的规则，保留原创建时间并刷新更新时间；不存在抛出 {@link NotFoundException}。 */
     public synchronized void update(AlertRule rule) {
         requireWritable();
         AlertRule existing = rules.get(rule.id());
@@ -229,6 +266,7 @@ public class RuleStore {
         persist();
     }
 
+    /** 删除指定规则；不存在抛出 {@link NotFoundException}。 */
     public synchronized void delete(String id) {
         requireWritable();
         if (rules.remove(id) == null) {
@@ -274,9 +312,13 @@ public class RuleStore {
 
     // ---- 校验 ----
 
+    /** 合法告警级别集合。 */
     private static final Set<String> SEVERITIES = Set.of("critical", "warning", "info");
+    /** 合法比较运算符集合。 */
     private static final Set<String> OPERATORS = Set.of(">", ">=", "<", "<=", "==", "!=");
+    /** 合法通知渠道集合。 */
     private static final Set<String> CHANNELS = Set.of("email", "webhook", "dingtalk", "feishu", "wecom");
+    /** 合法安全事件类别集合。 */
     private static final Set<String> SECURITY_CATEGORIES = Set.of(
             "ssh_bruteforce", "ssh_audit", "fim", "process_anomaly", "sudo_audit", "cat_ban");
 

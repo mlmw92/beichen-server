@@ -10,6 +10,32 @@ import java.util.List;
  *
  * <p>JSON 字段名保持 camelCase（前端契约），YAML 持久化由 {@link RuleStore}
  * 用全小写命名策略写出，保证 Go 版 yaml.v3 能读回。</p>
+ *
+ * @param id             规则 ID
+ * @param name           规则名称
+ * @param type           规则类型（空字符串等价于 threshold）
+ * @param metric         指标名（阈值类规则使用）
+ * @param operator       比较运算符
+ * @param threshold      阈值
+ * @param forDuration    持续时长，满足条件达到该时长才触发（JSON 字段名 for）
+ * @param severity       告警级别
+ * @param group          节点分组
+ * @param scope          作用范围（all/group/nodes 等）
+ * @param nodes          指定节点列表
+ * @param notifyChannels 通知渠道列表（JSON 字段名 notify）
+ * @param enabled        是否启用
+ * @param silenced       是否静默
+ * @param silenceUntil   静默截止时间戳（毫秒）
+ * @param service        关联服务
+ * @param topology       拓扑类型
+ * @param category       规则分类
+ * @param expr           PromQL 表达式（promql 类规则使用）
+ * @param quietPeriods   静默时段列表
+ * @param escalation     升级策略
+ * @param templateGroup  通知模板组
+ * @param desc           规则描述
+ * @param createdAt      创建时间戳（毫秒）
+ * @param updatedAt      更新时间戳（毫秒）
  */
 public record AlertRule(
         String id,
@@ -40,12 +66,18 @@ public record AlertRule(
 
     /** 规则类型常量，与 Go 版一致（空字符串等价于 threshold）。 */
     public static final String TYPE_NODE_OFFLINE = "node_offline";
+    /** 规则类型：服务/实例离线。 */
     public static final String TYPE_SERVICE_DOWN = "service_down";
+    /** 规则类型：主从角色变化。 */
     public static final String TYPE_ROLE_CHANGE = "role_change";
+    /** 规则类型：集群状态损坏。 */
     public static final String TYPE_CLUSTER_FAULT = "cluster_fault";
+    /** 规则类型：安全事件。 */
     public static final String TYPE_SECURITY_EVENT = "security_event";
+    /** 规则类型：PromQL 表达式。 */
     public static final String TYPE_PROMQL = "promql";
 
+    /** 紧凑构造器：把核心字符串字段的 null 归一化为空字符串。 */
     public AlertRule {
         id = nz(id);
         name = nz(name);
@@ -57,10 +89,12 @@ public record AlertRule(
         scope = nz(scope);
     }
 
+    /** null 转空字符串。 */
     private static String nz(String value) {
         return value == null ? "" : value;
     }
 
+    /** 返回替换了 ID 的规则副本。 */
     public AlertRule withId(String newId) {
         return toBuilder().id(newId).build();
     }
@@ -70,26 +104,32 @@ public record AlertRule(
         return toBuilder().id(newId).createdAt(timestamp).updatedAt(timestamp).build();
     }
 
+    /** 返回替换了创建/更新时间的规则副本。 */
     public AlertRule withTimestamps(long created, long updated) {
         return toBuilder().createdAt(created).updatedAt(updated).build();
     }
 
+    /** 返回启用状态被替换的规则副本。 */
     public AlertRule withEnabled(boolean value) {
         return toBuilder().enabled(value).build();
     }
 
+    /** 返回静默状态与截止时间被替换的规则副本。 */
     public AlertRule withSilence(boolean silenced, Long until) {
         return toBuilder().silenced(silenced).silenceUntil(until).build();
     }
 
+    /** 转为 Builder 并复制当前全部字段。 */
     public Builder toBuilder() {
         return new Builder().copyFrom(this);
     }
 
+    /** 创建空 Builder。 */
     public static Builder builder() {
         return new Builder();
     }
 
+    /** {@link AlertRule} 的构建器，用于增量修改规则字段。 */
     public static final class Builder {
         private String id = "";
         private String name = "";
@@ -117,6 +157,7 @@ public record AlertRule(
         private long createdAt;
         private long updatedAt;
 
+        /** 从已有规则复制全部字段到本构建器。 */
         private Builder copyFrom(AlertRule r) {
             id = r.id();
             name = r.name();
@@ -172,6 +213,7 @@ public record AlertRule(
         public Builder createdAt(long v) { createdAt = v; return this; }
         public Builder updatedAt(long v) { updatedAt = v; return this; }
 
+        /** 构建不可变规则对象。 */
         public AlertRule build() {
             return new AlertRule(id, name, type, metric, operator, threshold, forDuration, severity,
                     group, scope, nodes, notifyChannels, enabled, silenced, silenceUntil, service, topology,

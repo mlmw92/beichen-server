@@ -9,6 +9,29 @@ import java.util.Map;
 /**
  * 告警事件（触发或恢复时产生），字段与 Go 版 {@code model.AlertEvent} 对应。
  * 事件写入时序库时 ID 不落库，读取后由接口层按 rule|node|instance 派生稳定 ID。
+ *
+ * @param id             事件 ID（不落时序库，读取后由接口层派生）
+ * @param ruleId         规则 ID
+ * @param ruleName       规则名称
+ * @param ruleType       规则类型（threshold/node_offline/promql 等）
+ * @param node           被监控节点（主机名）
+ * @param nodeIp         节点 IP
+ * @param instance       监控实例（中间件地址等）
+ * @param metric         指标名
+ * @param value          触发时的指标值
+ * @param operator       比较运算符（>、<、== 等）
+ * @param threshold      规则阈值
+ * @param severity       告警级别（critical/warning/info）
+ * @param state          事件状态（firing/resolved）
+ * @param message        告警消息正文
+ * @param startsAt       事件开始时间戳（毫秒）
+ * @param endsAt         事件恢复时间戳（毫秒，firing 时为 0）
+ * @param suppressed     是否被静默/抑制
+ * @param suppressedBy   抑制来源说明
+ * @param groupKey       告警分组键
+ * @param notifyChannels 实际通知的渠道列表（JSON 字段名 notify）
+ * @param test           是否为测试告警
+ * @param labels         附加标签
  */
 public record AlertEvent(
         String id,
@@ -34,9 +57,12 @@ public record AlertEvent(
         @JsonInclude(JsonInclude.Include.NON_NULL) Boolean test,
         @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, String> labels) {
 
+    /** 事件状态：触发中。 */
     public static final String STATE_FIRING = "firing";
+    /** 事件状态：已恢复。 */
     public static final String STATE_RESOLVED = "resolved";
 
+    /** 紧凑构造器：把可为 null 的字符串字段归一化为空字符串，避免下游 NPE。 */
     public AlertEvent {
         id = nz(id);
         ruleId = nz(ruleId);
@@ -50,34 +76,42 @@ public record AlertEvent(
         message = nz(message);
     }
 
+    /** null 转空字符串。 */
     private static String nz(String value) {
         return value == null ? "" : value;
     }
 
+    /** 返回替换了 ID 的事件副本。 */
     public AlertEvent withId(String newId) {
         return toBuilder().id(newId).build();
     }
 
+    /** 是否为测试告警（test 为 TRUE）。 */
     public boolean isTest() {
         return Boolean.TRUE.equals(test);
     }
 
+    /** 是否被抑制（suppressed 为 TRUE）。 */
     public boolean isSuppressed() {
         return Boolean.TRUE.equals(suppressed);
     }
 
+    /** 事件时间：有恢复时间取 endsAt，否则取 startsAt。 */
     public long eventTime() {
         return endsAt != 0 ? endsAt : startsAt;
     }
 
+    /** 转为 Builder 并复制当前全部字段。 */
     public Builder toBuilder() {
         return new Builder().copyFrom(this);
     }
 
+    /** 创建空 Builder。 */
     public static Builder builder() {
         return new Builder();
     }
 
+    /** {@link AlertEvent} 的构建器，用于增量修改事件字段。 */
     public static final class Builder {
         private String id = "";
         private String ruleId = "";
@@ -102,6 +136,7 @@ public record AlertEvent(
         private Boolean test;
         private Map<String, String> labels;
 
+        /** 从已有事件复制全部字段到本构建器。 */
         private Builder copyFrom(AlertEvent e) {
             id = e.id();
             ruleId = e.ruleId();
@@ -151,6 +186,7 @@ public record AlertEvent(
         public Builder test(Boolean v) { test = v; return this; }
         public Builder labels(Map<String, String> v) { labels = v; return this; }
 
+        /** 构建不可变事件对象。 */
         public AlertEvent build() {
             return new AlertEvent(id, ruleId, ruleName, ruleType, node, nodeIp, instance, metric,
                     value, operator, threshold, severity, state, message, startsAt, endsAt,

@@ -23,15 +23,20 @@ import java.util.Map;
 @RestController
 public class MiddlewareViewController {
 
+    /** 配置文档命名空间（与 Go 版一致）。 */
     static final String NAMESPACE = "middleware_view";
 
+    /** 配置文档存储。 */
     private final ConfigDocumentStore documents;
+    /** YAML 序列化器。 */
     private final YAMLMapper yaml = YAMLMapper.builder().build();
 
+    /** 创建 MiddlewareViewController 实例，接收ConfigDocumentStore。 */
     public MiddlewareViewController(ConfigDocumentStore documents) {
         this.documents = documents;
     }
 
+    /** 返回可选类型、显示名以及当前启用清单（null 表示全部展示）。 */
     @GetMapping("/api/v1/middleware/view-config")
     @RequirePermission("middleware:read")
     public Map<String, Object> get() {
@@ -42,6 +47,7 @@ public class MiddlewareViewController {
         return body;
     }
 
+    /** 保存启用的中间件类型清单（过滤未知类型后写入配置文档）。 */
     @PutMapping("/api/v1/middleware/view-config")
     @PostMapping("/api/v1/middleware/view-config")
     @RequirePermission("system:config")
@@ -67,6 +73,7 @@ public class MiddlewareViewController {
         return ResponseEntity.ok(Map.of("ok", true, "enabled", enabled));
     }
 
+    /** 读取启用清单；文档不存在或解析失败时返回 null（按全部展示处理）。 */
     private List<String> loadEnabled() {
         try {
             byte[] data = persister().load();
@@ -80,6 +87,7 @@ public class MiddlewareViewController {
         }
     }
 
+    /** 将启用清单写入配置文档。 */
     private void saveEnabled(List<String> enabled) throws Exception {
         persister().save(yaml.writeValueAsBytes(new ViewDoc(enabled)), "system");
     }
@@ -89,6 +97,7 @@ public class MiddlewareViewController {
         return new ConfigDocumentPersister(documents, NAMESPACE, null, "yaml");
     }
 
+    /** 配置文档内容：启用展示的中间件类型 key 列表。 */
     record ViewDoc(List<String> enabled) {
     }
 }

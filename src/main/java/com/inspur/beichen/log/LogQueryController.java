@@ -11,17 +11,25 @@ import org.springframework.web.bind.annotation.*;
 import java.time.Instant;
 import java.util.*;
 
+/** 日志检索接口：查询日志、查看后端信息与字段目录、生成阈值规则模板。 */
 @RestController
 public class LogQueryController {
 
+    /** 日志后端客户端。 */
     private final VictoriaLogsClient logs;
+    /** 节点注册表（权限过滤用）。 */
     private final NodeRegistry nodes;
 
+    /** 创建 LogQueryController 实例，接收VictoriaLogsClient、NodeRegistry。 */
     public LogQueryController(VictoriaLogsClient logs, NodeRegistry nodes) {
         this.logs = logs;
         this.nodes = nodes;
     }
 
+    /**
+     * 检索日志：校验时间范围与长度限制，解析字段/容器过滤条件，按权限收窄节点范围，
+     * 解码游标后查询日志后端。
+     */
     @GetMapping("/api/v1/logs")
     @RequirePermission("logs:read")
     public ResponseEntity<?> query(@RequestParam(required = false) Long from,
@@ -98,6 +106,7 @@ public class LogQueryController {
         }
     }
 
+    /** 返回日志后端能力与存储探测信息。 */
     @GetMapping("/api/v1/logs/backend")
     @RequirePermission("logs:read")
     public ResponseEntity<?> backend() {
@@ -108,6 +117,7 @@ public class LogQueryController {
         return ResponseEntity.ok(logs.backendInfo());
     }
 
+    /** 返回各日志来源已见过的结构化字段名（未指定来源时取全部来源）。 */
     @GetMapping("/api/v1/logs/fields")
     @RequirePermission("logs:read")
     public ResponseEntity<?> fields(@RequestParam(name = "sources", required = false) String sourcesParam) {
@@ -175,6 +185,7 @@ public class LogQueryController {
         return ResponseEntity.ok(rule);
     }
 
+    /** 解析 field=key:value 过滤参数，非法形态或字段名、超上限时抛出 IllegalArgumentException。 */
     private static Map<String, String> parseFields(List<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return new LinkedHashMap<>();
@@ -202,6 +213,7 @@ public class LogQueryController {
         return out;
     }
 
+    /** 解析 pods=namespace|pod 过滤参数，非法形态或超上限时抛出 IllegalArgumentException。 */
     private static List<LogQuery.PodFilter> parsePods(List<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return new ArrayList<>();
@@ -221,6 +233,7 @@ public class LogQueryController {
         return out;
     }
 
+    /** 按逗号拆分并去除空白项。 */
     private static List<String> splitCsv(String s) {
         List<String> out = new ArrayList<>();
         if (s == null || s.isBlank()) return out;

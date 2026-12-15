@@ -21,18 +21,24 @@ import java.util.Map;
  */
 public class ApprovalGate {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(ApprovalGate.class);
 
+    /** 审批单存储。 */
     private final ApprovalStore store;
+    /** 审批配置存储。 */
     private final ApprovalConfigStore configStore;
+    /** 审计存储。 */
     private final AuditStore audit;
 
+    /** 创建 ApprovalGate 实例，接收ApprovalStore、ApprovalConfigStore、AuditStore。 */
     public ApprovalGate(ApprovalStore store, ApprovalConfigStore configStore, AuditStore audit) {
         this.store = store;
         this.configStore = configStore;
         this.audit = audit;
     }
 
+    /** 判断某入口/ops 动作是否需要审批；存储未注入时一律放行。 */
     public boolean needsApproval(String entry, String opsKind, boolean readOnly) {
         if (store == null || configStore == null) {
             return false;
@@ -146,6 +152,7 @@ public class ApprovalGate {
                 opsKind, String.join(",", req.targets()), req.requester, joined);
     }
 
+    /** 目标节点的可读文本（系统级动作或无目标时显示“系统级动作”，超过 5 个省略）。 */
     public static String targetsText(ApprovalRequest req) {
         List<String> targets = req.targets();
         if (targets.isEmpty()) {
@@ -157,6 +164,7 @@ public class ApprovalGate {
         return String.join(",", targets);
     }
 
+    /** 理由文本后缀。 */
     public static String reasonText(String reason) {
         return reason == null || reason.isEmpty() ? "" : "，理由：" + reason;
     }

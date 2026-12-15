@@ -19,16 +19,23 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
+/** 运维任务接口：动作目录、任务查询/创建/批量下发/取消/删除，写操作经审批门禁。 */
 @RestController
 public class OpsController {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(OpsController.class);
 
+    /** 运维服务。 */
     private final OpsService ops;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** 审批门禁（可空）。 */
     private final ApprovalGate approvalGate;
+    /** 审计存储（可空）。 */
     private final AuditStore audit;
 
+    /** 创建 OpsController 实例，接收OpsService、NodeRegistry、ApprovalGate、AuditStore。 */
     @Autowired
     public OpsController(OpsService ops, NodeRegistry nodes, ApprovalGate approvalGate, AuditStore audit) {
         this.ops = ops;
@@ -37,10 +44,12 @@ public class OpsController {
         this.audit = audit;
     }
 
+    /** 无审批与审计依赖的简化构造器（测试用）。 */
     public OpsController(OpsService ops, NodeRegistry nodes) {
         this(ops, nodes, null, null);
     }
 
+    /** 返回动作目录、权限点、危险规则，以及可选节点或节点列表的能力声明。 */
     @GetMapping("/api/v1/ops/actions")
     @RequirePermission("ops:read")
     public ResponseEntity<?> actions(@RequestParam(required = false) String node,
@@ -72,6 +81,7 @@ public class OpsController {
         return ResponseEntity.ok(body);
     }
 
+    /** 按条件查询任务列表，并按权限过滤不可见任务。 */
     @GetMapping("/api/v1/ops/tasks")
     @RequirePermission("ops:read")
     public ResponseEntity<?> tasks(@RequestParam(defaultValue = "100") int limit,
@@ -88,6 +98,7 @@ public class OpsController {
         return ResponseEntity.ok(Map.of("tasks", visible.stream().map(this::view).toList()));
     }
 
+    /** 查询单个任务详情。 */
     @GetMapping("/api/v1/ops/tasks/{id}")
     @RequirePermission("ops:read")
     public ResponseEntity<?> task(@PathVariable String id,
@@ -99,6 +110,10 @@ public class OpsController {
         return ResponseEntity.ok(Map.of("task", view(t)));
     }
 
+    /**
+     * 创建单节点任务：校验节点在线与权限、参数与文件引用；写操作在开启审批时转为待审批单（返回 202），
+     * 否则直接创建任务并记录审计。
+     */
     @PostMapping("/api/v1/ops/tasks")
     @RequirePermission("ops:exec")
     public ResponseEntity<?> create(@RequestBody CreateTaskRequest req,
@@ -156,6 +171,10 @@ public class OpsController {
         }
     }
 
+    /**
+     * 批量创建任务：先筛选可见且在线的节点，参数校验后对写操作走审批门禁，
+     * 再逐节点创建；返回批次汇总与逐节点结果。
+     */
     @PostMapping("/api/v1/ops/tasks/batch")
     @RequirePermission("ops:exec")
     public ResponseEntity<?> createBatch(@RequestBody CreateBatchRequest req,
@@ -247,6 +266,7 @@ public class OpsController {
         }
     }
 
+    /** 按任务 ID 列表或批次 ID 取消排队中的任务。 */
     @PostMapping("/api/v1/ops/tasks/cancel")
     @RequirePermission("ops:exec")
     public ResponseEntity<?> cancel(@RequestBody CancelRequest req,
@@ -288,6 +308,7 @@ public class OpsController {
         return ResponseEntity.ok(Map.of("result", result));
     }
 
+    /** 删除已结束的任务；未结束返回 409。 */
     @DeleteMapping("/api/v1/ops/tasks/{id}")
     @RequirePermission("ops:exec")
     public ResponseEntity<?> delete(@PathVariable String id,
@@ -306,6 +327,7 @@ public class OpsController {
         }
     }
 
+    /** 记录单任务创建审计与日志（审计失败不阻断任务创建）。 */
     private void recordCreateAudit(HttpServletRequest request, AuthPrincipal principal,
                                    OpsTask task, String reason) {
         if (audit == null) {
@@ -331,6 +353,7 @@ public class OpsController {
                 task.id, task.node, task.kind, principal == null ? "" : principal.username());
     }
 
+    /** 记录批量任务创建审计与日志（审计失败不阻断任务创建）。 */
     private void recordBatchAudit(HttpServletRequest request, AuthPrincipal principal,
                                   OpsService.BatchResult result, int total, int created,
                                   int failed, String reason) {
@@ -358,10 +381,12 @@ public class OpsController {
                 principal == null ? "" : principal.username());
     }
 
+    /** 拼接原因说明后缀。 */
     private static String reasonSuffix(String reason) {
         return reason == null || reason.isBlank() ? "" : "，原因：" + reason.strip();
     }
 
+    /** 提取客户端 IP（去除 IPv6 方括号/端口形态中的端口部分）。 */
     private static String clientIP(HttpServletRequest request) {
         if (request == null) {
             return "";
@@ -378,6 +403,7 @@ public class OpsController {
         return addr;
     }
 
+    /** 补齐动作标题与只读标记供响应展示。 */
     private OpsTask view(OpsTask t) {
         OpsAction a = OpsCatalog.find(t.kind);
         if (a != null) {
@@ -387,6 +413,7 @@ public class OpsController {
         return t;
     }
 
+    /** 判断节点是否存在且对当前主体可见。 */
     private boolean visible(AuthPrincipal p, String node) {
         if (node == null || node.isBlank()) return false;
         Node n = nodes.get(node).orElse(null);
@@ -394,6 +421,7 @@ public class OpsController {
         return p == null || p.isGlobal() || p.canAccessGroup(n.group);
     }
 
+    /** 判断任务所属节点是否对当前主体可见。 */
     private boolean canSee(AuthPrincipal p, OpsTask t) {
         if (p == null || p.isGlobal()) {
             return true;
@@ -405,12 +433,15 @@ public class OpsController {
         return n != null && n.group != null && p.canAccessGroup(n.group);
     }
 
+    /** 创建单节点任务请求体。 */
     public record CreateTaskRequest(String node, String kind, Map<String, String> params, String reason) {
     }
 
+    /** 批量创建任务请求体。 */
     public record CreateBatchRequest(List<String> nodes, String kind, Map<String, String> params, String reason) {
     }
 
+    /** 取消任务请求体（ids 与 batchId 二选一）。 */
     public record CancelRequest(List<String> ids, String batchId) {
     }
 }

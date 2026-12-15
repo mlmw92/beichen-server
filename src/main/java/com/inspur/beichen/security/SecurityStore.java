@@ -27,27 +27,42 @@ import java.util.function.LongSupplier;
  */
 public class SecurityStore {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(SecurityStore.class);
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "security";
+    /** 保留事件上限。 */
     public static final int MAX_EVENTS = 2000;
 
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** JSON 序列化器。 */
     private final ObjectMapper om = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    /** 时钟。 */
     private final LongSupplier clock;
+    /** 并发保护锁。 */
     private final Object lock = new Object();
 
+    /** 安全事件列表（按插入顺序，超出上限从头部裁剪）。 */
     private final List<SecurityEvent> events = new ArrayList<>();
+    /** 节点 -> 最新安全基线。 */
     private final Map<String, SecurityBaseline> baseline = new LinkedHashMap<>();
+    /** 节点 -> 最新防护状态。 */
     private final Map<String, DefenseStatus> defenseStatus = new LinkedHashMap<>();
+    /** 节点 -> 护栏风险状态。 */
     private final Map<String, GuardRiskState> guardRisks = new LinkedHashMap<>();
+    /** 是否有待落盘变更。 */
     private boolean dirty;
+    /** 加载错误。 */
     private Exception loadError;
 
+    /** 创建 SecurityStore 实例，接收ConfigDocumentStore。 */
     public SecurityStore(ConfigDocumentStore documents) {
         this(documents, System::currentTimeMillis);
     }
 
+    /** 创建 SecurityStore 实例，接收ConfigDocumentStore、LongSupplier。 */
     public SecurityStore(ConfigDocumentStore documents, LongSupplier clock) {
         this.persister = new ConfigDocumentPersister(documents, NAMESPACE, null, "json");
         this.clock = clock;
@@ -61,21 +76,29 @@ public class SecurityStore {
         load();
     }
 
+    /** 返回加载错误。 */
     public Exception loadError() {
         return loadError;
     }
 
+    /** 返回注入的时钟。 */
     public LongSupplier clock() {
         return clock;
     }
 
+    /** 持久化快照结构。 */
     static class Snapshot {
+        /** 事件列表。 */
         public List<SecurityEvent> events;
+        /** 安全基线。 */
         public Map<String, SecurityBaseline> baseline;
+        /** 防护状态。 */
         public Map<String, DefenseStatus> defenseStatus;
+        /** 护栏风险。 */
         public Map<String, GuardRiskState> guardRisks;
     }
 
+    /** 加载安全存储文档；失败时记录错误并拒绝后续写入。 */
     private void load() {
         byte[] data;
         try {
@@ -129,6 +152,7 @@ public class SecurityStore {
         }
     }
 
+    /** 标记有待落盘变更。 */
     private void markDirty() {
         synchronized (lock) {
             dirty = true;
@@ -147,6 +171,7 @@ public class SecurityStore {
         }
     }
 
+    /** 将内存快照写入配置文档（加载失败状态下跳过）。 */
     private void save() {
         if (loadError != null) {
             LOG.error("安全存储处于读取失败状态，已跳过写入: {}", loadError.getMessage());
@@ -235,6 +260,7 @@ public class SecurityStore {
         }
     }
 
+    /** 比较两份基线内容是否完全相同（用于判断是否需要标脏）。 */
     private static boolean baselineEqual(SecurityBaseline a, SecurityBaseline b) {
         if (a == null || b == null) {
             return a == b;
@@ -271,6 +297,7 @@ public class SecurityStore {
         return true;
     }
 
+    /** 当前事件总数。 */
     public int count() {
         synchronized (lock) {
             return events.size();
@@ -298,6 +325,7 @@ public class SecurityStore {
         }
     }
 
+    /** 返回全部基线副本（按评分升序、节点名升序）。 */
     public List<SecurityBaseline> baselines() {
         List<SecurityBaseline> out = new ArrayList<>();
         synchronized (lock) {
@@ -310,14 +338,22 @@ public class SecurityStore {
         return out;
     }
 
+    /** 安全中心摘要数据。 */
     public static class SecuritySummary {
+        /** 平均基线评分。 */
         public double score;
+        /** 事件总数。 */
         public int eventCount;
+        /** 存在 critical/warning 事件的节点数。 */
         public int riskNodes;
+        /** FIM 变更事件数。 */
         public int fimChanges;
+        /** 有基线数据的主机数。 */
         public int baselineHosts;
+        /** 生成时间。 */
         public long generatedAt;
 
+        /** 构造安全评分摘要。 */
         public SecuritySummary(double score, int eventCount, int riskNodes,
                                int fimChanges, int baselineHosts, long generatedAt) {
             this.score = score;
@@ -329,10 +365,12 @@ public class SecurityStore {
         }
     }
 
+    /** 用存储时钟计算摘要。 */
     public SecuritySummary summary() {
         return summary(clock);
     }
 
+    /** 用指定时钟计算摘要：平均基线评分、事件统计与风险节点数。 */
     public SecuritySummary summary(LongSupplier now) {
         double totalScore = 0;
         int baselineCount;
@@ -379,6 +417,7 @@ public class SecurityStore {
         }
     }
 
+    /** 读取节点防护状态副本，无记录返回 null。 */
     public DefenseStatus getDefenseStatus(String node) {
         synchronized (lock) {
             DefenseStatus st = defenseStatus.get(node);
@@ -386,6 +425,7 @@ public class SecurityStore {
         }
     }
 
+    /** 返回全部节点防护状态副本。 */
     public List<DefenseStatus> listDefenseStatus() {
         synchronized (lock) {
             List<DefenseStatus> out = new ArrayList<>(defenseStatus.size());
@@ -459,6 +499,7 @@ public class SecurityStore {
         }
     }
 
+    /** 比较两组护栏风险是否等价（忽略顺序，按摘要键计数比较）。 */
     static boolean sameGuardRisks(List<GuardRisk> a, List<GuardRisk> b) {
         int lenA = a == null ? 0 : a.size();
         int lenB = b == null ? 0 : b.size();
@@ -485,10 +526,12 @@ public class SecurityStore {
         return true;
     }
 
+    /** 生成护栏风险去重事件 ID。 */
     static String guardRiskEventId(String node, GuardRisk r) {
         return node + "|guard_risk|" + HighRiskScanner.sha256Prefix8((r == null ? new GuardRisk() : r).summary());
     }
 
+    /** 返回全部节点护栏风险状态副本（按节点名排序）。 */
     public List<GuardRiskState> listGuardRisks() {
         List<GuardRiskState> out = new ArrayList<>();
         synchronized (lock) {
@@ -500,6 +543,7 @@ public class SecurityStore {
         return out;
     }
 
+    /** 读取节点护栏风险状态副本；无记录返回空状态。 */
     public GuardRiskState getGuardRisks(String node) {
         synchronized (lock) {
             GuardRiskState s = guardRisks.get(node);

@@ -57,10 +57,12 @@ public final class DangerRules {
                        boolean exact, String reason) {
     }
 
+    /** 内部规则定义（对外通过 {@link Rule} 暴露）。 */
     private record RuleDef(String rule, String kind, String param, List<String> values,
                            boolean exact, String reason) {
     }
 
+    /** 全部危险规则定义。 */
     private static final List<RuleDef> RULES = List.of(
             new RuleDef("push-persistence-dir", "file.push", "path", PERSISTENCE_DIRS, false,
                     "该目录里的文件会被系统自己执行：写进去即持久化，**不需要重启任何服务**"),
@@ -69,6 +71,7 @@ public final class DangerRules {
             new RuleDef("restart-critical-unit", OpsCatalog.SVC_RESTART, "unit", CRITICAL_UNITS, true,
                     "重启它可能让这台机器失联，或者让平台自己掉线"));
 
+    /** 工具类，禁止实例化。 */
     private DangerRules() {
     }
 

@@ -25,9 +25,12 @@ import java.util.*;
 @RestController
 public class K8sInstancesController {
 
+    /** 异常 Pod 范围查询窗口（毫秒）。 */
     private static final long POD_DETAIL_WINDOW_MS = 90_000L;
+    /** 异常 Pod 范围查询步长（毫秒）。 */
     private static final long POD_DETAIL_STEP_MS = 15_000L;
 
+    /** K8s 集群概览项。 */
     public record Cluster(String node, String instance, String name, String version, boolean up, String group,
                           double nodesTotal, double nodesReady,
                           double podsTotal, double podsRunning, double podsPending, double podsFailed,
@@ -37,22 +40,30 @@ public class K8sInstancesController {
                           double daemonSetsTotal, double daemonSetsUnhealthy) {
     }
 
+    /** K8s 工作节点信息。 */
     public record NodeInfo(String cluster, String instance, String nodeName, String role, String ip,
                            boolean ready, double cpuCores, double memBytes) {
     }
 
+    /** 异常 Pod 信息。 */
     public record PodInfo(String cluster, String instance, String namespace, String pod,
                           String phase, String status) {
     }
 
+    /** 时序库查询客户端。 */
     private final VmQueryClient vm;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
 
+    /** 创建 K8sInstancesController 实例，接收VmQueryClient、NodeRegistry。 */
     public K8sInstancesController(VmQueryClient vm, NodeRegistry nodes) {
         this.vm = vm;
         this.nodes = nodes;
     }
 
+    /**
+     * 汇总 K8s 集群列表、工作节点明细与异常 Pod 明细，并按权限过滤不可见集群。
+     */
     @GetMapping("/api/v1/middleware/k8s/instances")
     @RequirePermission("middleware:read")
     public Map<String, Object> instances(
@@ -146,6 +157,7 @@ public class K8sInstancesController {
         return body;
     }
 
+    /** 从即时指标构建工作节点列表（含 CPU/内存使用量）。 */
     private List<NodeInfo> buildNodes() {
         Map<String, NodeBase> bases = new LinkedHashMap<>();
         for (Series s : queryAll("k8s_node_ready")) {
@@ -170,6 +182,7 @@ public class K8sInstancesController {
         return out;
     }
 
+    /** 从 90 秒范围查询中按样本时间取每个 Pod 的最新状态，仅保留当前仍处于异常（值为 1）的 Pod。 */
     private List<PodInfo> buildPods() {
         long now = System.currentTimeMillis();
         List<Series> series;
@@ -208,6 +221,7 @@ public class K8sInstancesController {
         return out;
     }
 
+    /** 即时查询全部序列；失败时降级为空列表。 */
     private List<Series> queryAll(String metric) {
         try {
             return vm.queryInstant(null, metric, Map.of());
@@ -216,14 +230,17 @@ public class K8sInstancesController {
         }
     }
 
+    /** 按 node + instance 聚合指标最新值。 */
     private Map<String, Double> latestByCluster(String metric) {
         return latestByLabels(metric, "node", "instance");
     }
 
+    /** 按 instance + node_name 聚合指标最新值。 */
     private Map<String, Double> latestByNode(String metric) {
         return latestByLabels(metric, "instance", "node_name");
     }
 
+    /** 按给定标签顺序拼接 key，任一标签缺失则丢弃该序列。 */
     private Map<String, Double> latestByLabels(String metric, String... labelKeys) {
         Map<String, Double> out = new HashMap<>();
         for (Series s : queryAll(metric)) {
@@ -246,28 +263,34 @@ public class K8sInstancesController {
         return out;
     }
 
+    /** 判断节点是否对当前主体可见。 */
     private boolean visibleNode(AuthPrincipal p, String node) {
         Node n = nodes.get(node).orElse(null);
         return n != null && p.canAccessGroup(n.group);
     }
 
+    /** 读取指标映射中的值，缺失返回 0。 */
     private static double value(Map<String, Map<String, Double>> metrics, String metric, String key) {
         return metrics.getOrDefault(metric, Map.of()).getOrDefault(key, 0.0);
     }
 
+    /** 保留两位小数。 */
     private static double round2(double v) {
         return Math.round(v * 100) / 100.0;
     }
 
+    /** 读取序列标签，缺失返回空串。 */
     private static String label(Series s, String key) {
         String v = s.labels().get(key);
         return v == null ? "" : v;
     }
 
+    /** 取序列最后一个点的值。 */
     private static double last(Series s) {
         return s.points().get(s.points().size() - 1).value();
     }
 
+    /** 取序列中时间戳最大的点。 */
     private static Point latestPoint(Series s) {
         Point best = null;
         for (Point p : s.points()) {
@@ -278,13 +301,16 @@ public class K8sInstancesController {
         return best;
     }
 
+    /** null 转空串。 */
     private static String nullToEmpty(String s) {
         return s == null ? "" : s;
     }
 
+    /** 集群基础信息中间结构。 */
     private record ClusterBase(String node, String instance, String name, String version, String group, boolean up) {
     }
 
+    /** 工作节点基础信息中间结构。 */
     private record NodeBase(String cluster, String instance, String nodeName, String role, String ip, boolean ready) {
     }
 }

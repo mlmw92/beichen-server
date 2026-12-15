@@ -9,21 +9,31 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 
+/** 时序库 Remote Write 客户端：编码为 protobuf+snappy 后 POST 写入，失败重试一次。 */
 public class RemoteWriteClient {
 
+    /** 完整写入 URL。 */
     private final String url;
+    /** 单次请求超时。 */
     private final Duration timeout;
+    /** 请求体编码器。 */
     private final PromWriteEncoder encoder = new PromWriteEncoder();
+    /** HTTP 客户端（HTTP/1.1）。 */
     private final HttpClient http = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5))
             .build();
 
+    /** 拼接基础地址与写入路径，并设置超时（秒）。 */
     public RemoteWriteClient(String baseUrl, String writePath, int timeoutSeconds) {
         this.url = baseUrl.replaceAll("/+$", "") + writePath;
         this.timeout = Duration.ofSeconds(timeoutSeconds);
     }
 
+    /**
+     * 写入一批指标：2xx 视为成功；4xx 立即失败不重试；
+     * 网络异常或 5xx 等待 200ms 后重试一次，仍失败则抛出异常。
+     */
     public void write(List<Metric> metrics) {
         byte[] body = encoder.encode(metrics);
         if (body.length == 0) {

@@ -14,12 +14,15 @@ import java.time.Instant;
 /** 记录所有管理类写请求（POST/PUT/DELETE/PATCH），Agent 上行与登录除外。 */
 public class AuditFilter extends OncePerRequestFilter {
 
+    /** 审计存储。 */
     private final AuditStore audit;
 
+    /** 注入审计存储。 */
     public AuditFilter(AuditStore audit) {
         this.audit = audit;
     }
 
+    /** 先放行请求，再根据响应状态记录审计事件；审计异常被吞掉以免阻断业务。 */
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
@@ -46,11 +49,13 @@ public class AuditFilter extends OncePerRequestFilter {
         }
     }
 
+    /** 判断请求是否为写操作（POST/PUT/DELETE/PATCH）。 */
     private static boolean isMutating(HttpServletRequest request) {
         String method = request.getMethod();
         return method.equals("POST") || method.equals("PUT") || method.equals("DELETE") || method.equals("PATCH");
     }
 
+    /** 判断是否跳过审计：Agent 上报、登录、健康检查、WebSocket 及非写请求不记录。 */
     private static boolean excluded(HttpServletRequest request) {
         String path = request.getRequestURI();
         if (path.equals("/api/v1/report") || path.equals("/api/v1/logs")) return true;
@@ -60,6 +65,7 @@ public class AuditFilter extends OncePerRequestFilter {
         return !isMutating(request);
     }
 
+    /** 从 /api/v1/<category>/... 中提取接口分类。 */
     private static String category(String path) {
         String p = path.startsWith("/api/v1/") ? path.substring(8) : path;
         int slash = p.indexOf('/');

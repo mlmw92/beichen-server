@@ -10,27 +10,46 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
+/** 节点内存注册表：维护节点在线状态、最近上报、心跳脏标记与待升级队列。 */
 @Component
 public class NodeRegistry {
 
+    /** 日志记录器。 */
     private static final Logger LOG = LoggerFactory.getLogger(NodeRegistry.class);
+    /** 升级任务超时时间：10 分钟未完成则放弃。 */
     private static final long UPGRADE_TIMEOUT_MS = 10 * 60_000L;
 
+    /**
+     * 待下发的 Agent 升级任务。
+     *
+     * @param targetSha     目标二进制 SHA-256
+     * @param targetVersion 目标版本号
+     * @param createdAt     任务创建时间
+     * @param retries       已下发次数
+     */
     private record UpgradeTask(String targetSha, String targetVersion, long createdAt, int retries) {
     }
 
+    /** 节点持久化存储。 */
     private final NodeStore store;
+    /** 时钟源（便于测试控制时间）。 */
     private final LongSupplier clock;
+    /** 内存节点表：hostname -> Node。 */
     private final Map<String, Node> nodes = new ConcurrentHashMap<>();
+    /** 最近一次上报载荷：hostname -> ReportPayload。 */
     private final Map<String, ReportPayload> lastPayloads = new ConcurrentHashMap<>();
+    /** 心跳/状态已变化但尚未落库的节点名集合。 */
     private final Set<String> dirtyHeartbeats = ConcurrentHashMap.newKeySet();
+    /** 待升级任务队列：hostname -> UpgradeTask（仅内存保存）。 */
     private final Map<String, UpgradeTask> upgradeQueue = new ConcurrentHashMap<>();
 
+    /** 使用系统时钟构造并加载持久化节点。 */
     @Autowired
     public NodeRegistry(NodeStore store) {
         this(store, System::currentTimeMillis);
     }
 
+    /** 指定时钟源构造并从存储加载全部节点。 */
     public NodeRegistry(NodeStore store, LongSupplier clock) {
         this.store = store;
         this.clock = clock == null ? System::currentTimeMillis : clock;
@@ -39,6 +58,10 @@ public class NodeRegistry {
         }
     }
 
+    /**
+     * 处理 Agent 上报：首次出现时注册节点，更新变化的基础信息并标记 online；
+     * 仅在注册信息变化时立即 upsert，心跳状态通过 dirtyHeartbeats 延后批量落库。
+     */
     public synchronized void register(ReportPayload p) {
         if (p.node == null || p.node.isBlank()) {
             return;
@@ -99,6 +122,7 @@ public class NodeRegistry {
         }
     }
 
+    /** 修改节点分组并立即持久化；节点不存在时忽略。 */
     public synchronized void setGroup(String hostname, String group) {
         Node n = nodes.get(hostname);
         if (n != null) {
@@ -107,6 +131,7 @@ public class NodeRegistry {
         }
     }
 
+    /** 修改节点显示名并立即持久化；节点不存在时忽略。 */
     public synchronized void setDisplayName(String hostname, String displayName) {
         Node n = nodes.get(hostname);
         if (n != null) {
@@ -115,6 +140,7 @@ public class NodeRegistry {
         }
     }
 
+    /** 从内存与存储中删除节点，同时清理最近上报、心跳标记与升级队列。 */
     public synchronized void remove(String hostname) {
         nodes.remove(hostname);
         lastPayloads.remove(hostname);
@@ -168,10 +194,12 @@ public class NodeRegistry {
         }
     }
 
+    /** 按主机名查询节点。 */
     public Optional<Node> get(String hostname) {
         return Optional.ofNullable(nodes.get(hostname));
     }
 
+    /** 列出主机节点（排除 edge/hub 代理模式），按主机名排序。 */
     public List<Node> listHostNodes() {
         return nodes.values().stream()
                 .filter(n -> !"edge".equals(n.mode) && !"hub".equals(n.mode))
@@ -179,10 +207,12 @@ public class NodeRegistry {
                 .toList();
     }
 
+    /** 返回节点最近一次上报的原始载荷。 */
     public ReportPayload lastPayload(String hostname) {
         return lastPayloads.get(hostname);
     }
 
+    /** 把脏心跳集合批量写入存储，随后清空集合；仅提交当前仍存在的节点。 */
     public synchronized void flushHeartbeats() {
         List<NodeStore.Heartbeat> states = new ArrayList<>();
         for (String name : dirtyHeartbeats) {

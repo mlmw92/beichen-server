@@ -17,19 +17,36 @@ import java.util.Base64;
  */
 public class ConfigDocumentPersister {
 
+    /**
+     * 配置文档外层信封。
+     *
+     * @param format   原始内容格式（yaml 或 json）
+     * @param encoding 编码方式（base64 明文或 aes-gcm 密文）
+     * @param nonce    AES-GCM 随机 nonce 的 Base64；明文时为 null
+     * @param data     内容或密文的 Base64
+     */
     public record Envelope(String format, String encoding, String nonce, String data) {
     }
 
+    /** 信封 JSON 编解码器。 */
     private static final ObjectMapper OM = new ObjectMapper();
+    /** AES-GCM nonce 随机源。 */
     private static final SecureRandom RANDOM = new SecureRandom();
+    /** GCM 认证标签长度（位）。 */
     private static final int GCM_TAG_BITS = 128;
 
+    /** 底层配置文档存储。 */
     private final ConfigDocumentStore store;
+    /** 文档命名空间。 */
     private final String namespace;
+    /** AES-256 主密钥；为 null/空时明文保存。 */
     private final byte[] key;
+    /** 文档格式标签。 */
     private final String format;
+    /** 最近一次加载/保存的乐观锁版本号。 */
     private long version;
 
+    /** 指定存储、命名空间、可选加密密钥与格式（默认 yaml）。 */
     public ConfigDocumentPersister(ConfigDocumentStore store, String namespace, byte[] key, String format) {
         this.store = store;
         this.namespace = namespace;
@@ -37,6 +54,7 @@ public class ConfigDocumentPersister {
         this.format = format == null || format.isBlank() ? "yaml" : format;
     }
 
+    /** 读取并解码文档原始字节；文档不存在返回 null，格式/编码不受支持或解密失败抛异常。 */
     public byte[] load() {
         ConfigDocumentStore.Document doc = store.load(namespace);
         if (doc == null) {
@@ -61,6 +79,10 @@ public class ConfigDocumentPersister {
         }
     }
 
+    /**
+     * 保存文档：配置主密钥时用随机 nonce 做 AES-GCM 加密，否则 Base64 明文保存。
+     * 遇到版本冲突时重新读取最新版本并重试一次。
+     */
     public void save(byte[] data, String updatedBy) {
         try {
             Envelope env;
@@ -92,16 +114,19 @@ public class ConfigDocumentPersister {
         }
     }
 
+    /** 当前文档命名空间。 */
     public String namespace() {
         return namespace;
     }
 
+    /** 使用主密钥与给定 nonce 进行 AES-GCM 加密。 */
     private byte[] encrypt(byte[] plain, byte[] nonce) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(GCM_TAG_BITS, nonce));
         return cipher.doFinal(plain);
     }
 
+    /** 使用主密钥与给定 nonce 进行 AES-GCM 解密；未配置主密钥时拒绝读取密文。 */
     private byte[] decrypt(byte[] cipherText, byte[] nonce) throws Exception {
         if (key == null || key.length == 0) {
             throw new IllegalStateException("配置文档 " + namespace + " 已加密，但未配置主密钥");
@@ -111,6 +136,7 @@ public class ConfigDocumentPersister {
         return cipher.doFinal(cipherText);
     }
 
+    /** 把原始字节按 UTF-8 转为字符串；null 保持 null。 */
     public static String asString(byte[] data) {
         return data == null ? null : new String(data, StandardCharsets.UTF_8);
     }

@@ -20,17 +20,27 @@ import java.util.Map;
  */
 final class DockerHttpClient {
 
+    /** 单次响应体上限（32 MiB）。 */
     static final int MAX_RESP_BYTES = 32 << 20;
+    /** TCP 连接超时。 */
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
 
+    /**
+     * 原始 HTTP 响应。
+     *
+     * @param status 状态码
+     * @param body   响应体字节
+     */
     record Response(int status, byte[] body) {
     }
 
+    /** 用于 tcp/http(s) 地址的 HTTP 客户端（不跟随重定向）。 */
     private final HttpClient tcp = HttpClient.newBuilder()
             .connectTimeout(CONNECT_TIMEOUT)
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
 
+    /** 向 Docker 端点发送无请求体 HTTP 调用；unix:// 地址走本地 Unix Socket 手写协议。 */
     Response call(DockerEndpoint ep, String method, String path, Duration timeout) {
         String addr = ep.addr() == null ? "" : ep.addr().trim();
         if (addr.isEmpty()) {
@@ -77,6 +87,7 @@ final class DockerHttpClient {
         }
     }
 
+    /** 通过 Unix Domain Socket 发送 HTTP/1.1 请求并解析原始响应。 */
     private Response unixCall(DockerEndpoint ep, String socketPath, String method, String path) {
         try (SocketChannel ch = SocketChannel.open(UnixDomainSocketAddress.of(socketPath))) {
             String head = method + " " + path + " HTTP/1.1\r\n"
@@ -107,6 +118,7 @@ final class DockerHttpClient {
         }
     }
 
+    /** 解析原始 HTTP 响应字节（状态行、头、体，支持 chunked 解码）。 */
     private static Response parseRawResponse(byte[] raw) {
         int sep = indexOf(raw, "\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
         if (sep < 0) {
@@ -141,6 +153,7 @@ final class DockerHttpClient {
         return new Response(status, body);
     }
 
+    /** 解码 HTTP/1.1 chunked 响应体。 */
     private static byte[] decodeChunked(byte[] data) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int i = 0;
@@ -176,10 +189,12 @@ final class DockerHttpClient {
         return out.toByteArray();
     }
 
+    /** 从头查找子字节序列，返回起始下标或 -1。 */
     private static int indexOf(byte[] data, byte[] needle) {
         return indexOf(data, 0, needle);
     }
 
+    /** 从指定偏移查找子字节序列，返回起始下标或 -1。 */
     private static int indexOf(byte[] data, int from, byte[] needle) {
         outer:
         for (int i = from; i <= data.length - needle.length; i++) {
@@ -193,6 +208,7 @@ final class DockerHttpClient {
         return -1;
     }
 
+    /** 构造面向用户的可读连接失败提示（不回显 daemon 地址）。 */
     private static String dialError(DockerEndpoint ep) {
         String addr = ep.addr() == null ? "" : ep.addr().trim();
         if (addr.startsWith("unix://")) {

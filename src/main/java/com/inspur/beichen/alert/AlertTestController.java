@@ -20,16 +20,21 @@ import java.util.Map;
 @RestController
 public class AlertTestController {
 
+    /** 告警事件存储。 */
     private final AlertEventStore events;
+    /** 通知发送器。 */
     private final Notifier notifier;
+    /** 通知配置存储。 */
     private final NotifyStore notifyStore;
 
+    /** 创建 AlertTestController 实例，接收AlertEventStore、Notifier、NotifyStore。 */
     public AlertTestController(AlertEventStore events, Notifier notifier, NotifyStore notifyStore) {
         this.events = events;
         this.notifier = notifier;
         this.notifyStore = notifyStore;
     }
 
+    /** 写入一条测试告警事件并派发通知。 */
     @PostMapping("/api/v1/alerts/test")
     @RequirePermission("notify:write")
     public ResponseEntity<?> test(@RequestParam(required = false) String channel) {
@@ -59,6 +64,7 @@ public class AlertTestController {
         return ResponseEntity.ok(Map.of("ok", true, "event", event));
     }
 
+    /** 收集当前已启用的通知渠道。 */
     private List<String> enabledChannels() {
         NotifyConfig cfg = notifyStore.get();
         LinkedHashSet<String> channels = new LinkedHashSet<>();

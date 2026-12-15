@@ -47,25 +47,41 @@ import java.util.regex.Pattern;
 @RestController
 public class K8sController {
 
+    /** 集群标识白名单正则。 */
     private static final Pattern CLUSTER_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}$");
+    /** Kubernetes 命名空间正则（RFC 1123）。 */
     private static final Pattern NAMESPACE_PATTERN = Pattern.compile("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$");
+    /** Kubernetes 对象名正则。 */
     private static final Pattern OBJECT_NAME_PATTERN = Pattern.compile("^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$");
+    /** 允许查询的资源类型白名单。 */
     private static final Pattern RESOURCE_PATTERN =
             Pattern.compile("^(pods|deployments|statefulsets|daemonsets|jobs|services|configmaps)$");
+    /** 允许写操作的工作负载类型白名单。 */
     private static final Pattern WORKLOAD_KIND_PATTERN = Pattern.compile("^(Deployment|StatefulSet|DaemonSet)$");
+    /** 直连只读能力白名单。 */
     private static final Set<String> LIVE_CAPS = Set.of("workloads", "pods", "events", "object", "logs");
 
+    /** 日志默认行数。 */
     private static final int DEFAULT_TAIL_LINES = 200;
+    /** 日志最大行数。 */
     private static final int MAX_TAIL_LINES = 500;
+    /** 日志时间窗上限（秒）。 */
     private static final int MAX_SINCE_SECONDS = 86400;
+    /** 副本数上限。 */
     private static final int MAX_REPLICAS = 500;
 
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** K8s 直连服务。 */
     private final K8sService service;
+    /** 时序查询客户端。 */
     private final VmQueryClient vm;
+    /** 审批门禁。 */
     private final ApprovalGate approvalGate;
+    /** 审计存储。 */
     private final AuditStore audit;
 
+    /** 构造器，注入节点注册表、K8s 服务、时序查询客户端、审批门禁与审计存储。 */
     @Autowired
     public K8sController(NodeRegistry nodes, K8sService service, VmQueryClient vm,
                          ApprovalGate approvalGate, AuditStore audit) {
@@ -76,12 +92,14 @@ public class K8sController {
         this.audit = audit;
     }
 
+    /** 创建 K8sController 实例，接收NodeRegistry、K8sService。 */
     public K8sController(NodeRegistry nodes, K8sService service) {
         this(nodes, service, null, null, null);
     }
 
     // ---- 集群清单（Agent 上报 + 指标在线状态） ----
 
+    /** 返回可见节点上报的 K8s 集群清单，并合并时序库 k8s_cluster_up 在线状态。 */
     @GetMapping("/api/v1/container/k8s/clusters")
     @RequirePermission("container:read")
     public ResponseEntity<?> clusters(
@@ -137,6 +155,7 @@ public class K8sController {
         return ResponseEntity.ok(body);
     }
 
+    /** 判断节点是否在主体数据范围内。 */
     private boolean inScope(AuthPrincipal principal, String node) {
         if (principal == null || principal.isGlobal()) {
             return true;
@@ -148,17 +167,20 @@ public class K8sController {
         return n != null && principal.canAccessGroup(n.group);
     }
 
+    /** 读取序列标签（缺失返回空串）。 */
     private static String label(Series s, String key) {
         String v = s.labels() == null ? null : s.labels().get(key);
         return v == null ? "" : v;
     }
 
+    /** null 转空串。 */
     private static String nullToEmpty(String v) {
         return v == null ? "" : v;
     }
 
     // ---- 直连只读查询 ----
 
+    /** 返回 k8s-live.yaml 中已配置的集群名列表（脱敏）。 */
     @GetMapping("/api/v1/container/k8s/live-configs")
     @RequirePermission("container:read")
     public ResponseEntity<?> liveConfigs() {
@@ -176,6 +198,7 @@ public class K8sController {
         return ResponseEntity.ok(body);
     }
 
+    /** 直连 apiserver 的只读查询入口，按 cap 分发并校验参数白名单。 */
     @GetMapping("/api/v1/container/k8s/live/{cluster}/{cap}")
     @RequirePermission("container:read")
     public ResponseEntity<?> live(@PathVariable String cluster,
@@ -246,9 +269,16 @@ public class K8sController {
         }
     }
 
+    /**
+     * 整数参数解析结果。
+     *
+     * @param value 解析值
+     * @param error 错误信息（null 表示合法）
+     */
     private record IntParam(int value, String error) {
     }
 
+    /** 解析并校验整数查询参数。 */
     private static IntParam intParam(String raw, String key, int def, int min, int max) {
         String v = trim(raw);
         if (v.isEmpty()) {
@@ -268,6 +298,7 @@ public class K8sController {
 
     // ---- 写操作 ----
 
+    /** 重启工作负载（滚动重启）。 */
     @PostMapping("/api/v1/container/k8s/live/{cluster}/restart")
     @RequirePermission("container:write")
     public ResponseEntity<?> restart(@PathVariable String cluster,
@@ -287,6 +318,7 @@ public class K8sController {
                 () -> service.restartWorkload(p.cluster, p.namespace, p.kind, p.name));
     }
 
+    /** 调整工作负载副本数。 */
     @PostMapping("/api/v1/container/k8s/live/{cluster}/scale")
     @RequirePermission("container:write")
     public ResponseEntity<?> scale(@PathVariable String cluster,
@@ -307,6 +339,7 @@ public class K8sController {
                 () -> service.scaleWorkload(p.cluster, p.namespace, p.kind, p.name, p.replicas));
     }
 
+    /** 删除 Pod。 */
     @DeleteMapping("/api/v1/container/k8s/live/{cluster}/pod")
     @RequirePermission("container:write")
     public ResponseEntity<?> deletePod(@PathVariable String cluster,
@@ -325,10 +358,22 @@ public class K8sController {
                 () -> service.deletePod(p.cluster, p.namespace, p.name));
     }
 
+    /**
+     * 写操作参数校验结果。
+     *
+     * @param cluster  集群名
+     * @param namespace 命名空间
+     * @param kind     工作负载类型
+     * @param name     对象名
+     * @param replicas 副本数
+     * @param reason   操作原因
+     * @param error    错误信息（null 表示合法）
+     */
     private record WriteParams(String cluster, String namespace, String kind, String name,
                                int replicas, String reason, String error) {
     }
 
+    /** 校验并归一化写操作参数（集群、命名空间、类型、名称、副本数）。 */
     private static WriteParams parseWriteParams(String cluster, String namespace, String kind, String name,
                                                 String replicas, String reason,
                                                 boolean needKind, boolean needReplicas) {
@@ -366,6 +411,7 @@ public class K8sController {
         return new WriteParams(cl, ns, kd, nm, n, rsn, null);
     }
 
+    /** 公共写操作流程：检查直连启用、走审批门禁、执行并记录审计。 */
     private ResponseEntity<?> writeCommon(HttpServletRequest request, AuthPrincipal principal,
                                           WriteParams p, String opsKind, String title,
                                           Supplier<ContainerQueryResult> exec) {
@@ -405,6 +451,7 @@ public class K8sController {
         }
     }
 
+    /** 记录 K8s 写操作审计（失败不阻断返回）。 */
     private void recordWrite(HttpServletRequest request, AuthPrincipal principal,
                              String action, String detail, K8sProxyException err) {
         if (audit == null) {
@@ -427,6 +474,7 @@ public class K8sController {
         }
     }
 
+    /** 构造 502 上游 apiserver 错误响应。 */
     private static ResponseEntity<?> upstreamError(String cluster, String message) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", message);
@@ -435,16 +483,19 @@ public class K8sController {
         return ResponseEntity.status(502).body(body);
     }
 
+    /** 构造 400 JSON 错误响应。 */
     private static ResponseEntity<?> badRequest(String message) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", message);
         return ResponseEntity.badRequest().body(body);
     }
 
+    /** 构造纯文本状态响应。 */
     private static ResponseEntity<?> plain(int status, String message) {
         return ResponseEntity.status(status).contentType(MediaType.TEXT_PLAIN).body(message);
     }
 
+    /** null 安全去空白。 */
     private static String trim(String v) {
         return v == null ? "" : v.trim();
     }

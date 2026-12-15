@@ -16,14 +16,18 @@ import java.util.*;
 @RestController
 public class ProxyController {
 
+    /** 时序库查询客户端。 */
     private final VmQueryClient vm;
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
 
+    /** 创建 ProxyController 实例，接收VmQueryClient、NodeRegistry。 */
     public ProxyController(VmQueryClient vm, NodeRegistry nodes) {
         this.vm = vm;
         this.nodes = nodes;
     }
 
+    /** 汇总各代理节点的活跃连接、转发/丢弃/重连计数与缓冲深度，并给出按模式的汇总统计。 */
     @GetMapping("/api/v1/proxy/status")
     @RequirePermission("agent:read")
     public Map<String, Object> status() {
@@ -77,6 +81,7 @@ public class ProxyController {
         return body;
     }
 
+    /** 将某项 proxy_* 指标的最新值合并进已构建的节点代理项；查询失败时忽略。 */
     private void merge(Map<String, ProxyItem> byNode, String metric,
                        java.util.function.ObjLongConsumer<ProxyItem> setter) {
         try {
@@ -89,19 +94,29 @@ public class ProxyController {
         }
     }
 
+    /** 取序列最后一个点的值并截断为 long，缺失返回 0。 */
     private static long latest(Series s) {
         if (s.points() == null || s.points().isEmpty()) return 0;
         return (long) s.points().get(s.points().size() - 1).value();
     }
 
+    /** 单个代理节点的状态项。 */
     public static class ProxyItem {
+        /** 节点名。 */
         public String node;
+        /** 代理模式（edge/hub）。 */
         public String mode;
+        /** 节点是否在线。 */
         public boolean online;
+        /** 活跃连接数。 */
         public long connActive;
+        /** 累计转发数。 */
         public long forwardTotal;
+        /** 累计丢弃数。 */
         public long droppedTotal;
+        /** 累计重连数。 */
         public long reconnectTotal;
+        /** 缓冲深度。 */
         public long bufferDepth;
     }
 }

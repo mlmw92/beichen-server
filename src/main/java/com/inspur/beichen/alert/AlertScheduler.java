@@ -12,14 +12,18 @@ import org.springframework.stereotype.Component;
 @Component
 public class AlertScheduler {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(AlertScheduler.class);
 
+    /** 告警评估器。 */
     private final AlertEvaluator evaluator;
 
+    /** 创建 AlertScheduler 实例，接收AlertEvaluator。 */
     public AlertScheduler(AlertEvaluator evaluator) {
         this.evaluator = evaluator;
     }
 
+    /** 定时执行一轮评估。 */
     @Scheduled(fixedDelay = 15_000, initialDelay = 15_000)
     public void tick() {
         try {

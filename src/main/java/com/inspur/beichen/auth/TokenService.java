@@ -7,23 +7,34 @@ import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.Optional;
 
+/** 无状态登录令牌：格式为 Base64URL(payload) + "." + Base64URL(HMAC-SHA256(payload))，payload 为 username:tokenVersion:exp。 */
 public final class TokenService {
 
+    /**
+     * 校验通过后的令牌内容。
+     *
+     * @param username     用户名
+     * @param tokenVersion 签发时的令牌版本
+     */
     public record Verified(String username, long tokenVersion) {
     }
 
+    /** HMAC 签名密钥。 */
     private final byte[] secret;
 
+    /** 指定签名密钥；null 视为空密钥。 */
     public TokenService(String secret) {
         this.secret = secret == null ? new byte[0] : secret.getBytes(StandardCharsets.UTF_8);
     }
 
+    /** 签发令牌，expSeconds 为 Unix 秒级过期时间。 */
     public String generate(String username, long tokenVersion, long expSeconds) {
         String payload = username + ":" + tokenVersion + ":" + expSeconds;
         String sig = base64Url(hmac(payload));
         return base64Url(payload.getBytes(StandardCharsets.UTF_8)) + "." + sig;
     }
 
+    /** 校验签名、格式与过期时间；任意一项不通过返回空。 */
     public Optional<Verified> verify(String token) {
         if (token == null || token.isBlank()) {
             return Optional.empty();
@@ -60,6 +71,7 @@ public final class TokenService {
         }
     }
 
+    /** 对 payload 计算 HMAC 签名。 */
     private byte[] hmac(String payload) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
@@ -70,6 +82,7 @@ public final class TokenService {
         }
     }
 
+    /** 无填充 Base64URL 编码。 */
     private static String base64Url(byte[] bytes) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }

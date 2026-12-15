@@ -10,17 +10,26 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
+/**
+ * 分组管理接口：查询/创建/删除分组，以及设置节点所属分组与显示名。
+ */
 @RestController
 public class GroupController {
 
+    /** 状态库 JDBC 模板（node_groups / nodes 表）。 */
     private final JdbcTemplate jdbc;
+    /** 节点注册表（内存态 + 持久化同步）。 */
     private final NodeRegistry nodes;
 
+    /** 创建 GroupController 实例，接收JdbcTemplate、NodeRegistry。 */
     public GroupController(JdbcTemplate jdbc, NodeRegistry nodes) {
         this.jdbc = jdbc;
         this.nodes = nodes;
     }
 
+    /**
+     * 列出分组；非全局主体按可访问分组过滤；若缺少 default 分组则补入。
+     */
     @GetMapping("/api/v1/groups")
     @RequirePermission("groups:read")
     public Map<String, Object> list(@RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal p) {
@@ -47,6 +56,7 @@ public class GroupController {
         return Map.of("groups", groups);
     }
 
+    /** 创建或更新分组描述（同名则覆盖描述）。 */
     @PostMapping("/api/v1/groups")
     @RequirePermission("groups:write")
     public Map<String, Object> create(@RequestBody GroupRequest req) {
@@ -60,6 +70,7 @@ public class GroupController {
         return Map.of("status", "ok");
     }
 
+    /** 删除分组，并把该分组下节点回退到 default 分组。 */
     @DeleteMapping("/api/v1/groups/{name}")
     @RequirePermission("groups:write")
     public Map<String, Object> delete(@PathVariable String name) {
@@ -73,6 +84,7 @@ public class GroupController {
         return Map.of("status", "ok");
     }
 
+    /** 设置节点所属分组；需具备该节点当前分组的访问权限。 */
     @PutMapping("/api/v1/nodes/{name}/group")
     @RequirePermission("nodes:write")
     public Map<String, Object> setGroup(@PathVariable String name, @RequestBody GroupUpdateRequest req,
@@ -91,6 +103,7 @@ public class GroupController {
         return Map.of("status", "ok");
     }
 
+    /** 设置节点显示名（最多 64 个码点）；需具备该节点当前分组的访问权限。 */
     @PutMapping("/api/v1/nodes/{name}/display-name")
     @RequirePermission("nodes:write")
     public Map<String, Object> setDisplayName(@PathVariable String name, @RequestBody DisplayNameRequest req,
@@ -109,12 +122,15 @@ public class GroupController {
         return Map.of("status", "ok");
     }
 
+    /** 创建/更新分组请求体。 */
     public record GroupRequest(String name, String description) {
     }
 
+    /** 设置节点分组请求体。 */
     public record GroupUpdateRequest(String group) {
     }
 
+    /** 设置节点显示名请求体。 */
     public record DisplayNameRequest(String displayName) {
     }
 }

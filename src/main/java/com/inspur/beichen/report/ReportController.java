@@ -34,12 +34,17 @@ import java.util.Map;
 public class ReportController {
 
     private static final Logger LOG = LoggerFactory.getLogger(ReportController.class);
+    /** 报告下载响应的 HTML 媒体类型（UTF-8）。 */
     private static final MediaType HTML_UTF8 = new MediaType("text", "html", StandardCharsets.UTF_8);
 
+    /** 报告生成器。 */
     private final ReportGenerator generator;
+    /** 周期报告调度器（可为 null，表示未启用）。 */
     private final ReportScheduler scheduler;
+    /** 节点注册表，用于按登录身份折算可见范围。 */
     private final NodeRegistry nodes;
 
+    /** 创建 ReportController 实例，接收ReportGenerator、ReportScheduler、NodeRegistry。 */
     public ReportController(ReportGenerator generator, ReportScheduler scheduler, NodeRegistry nodes) {
         this.generator = generator;
         this.scheduler = scheduler;
@@ -51,18 +56,29 @@ public class ReportController {
 
     /** 报告生成请求体：sections 省略或为空 = 全选（默认全开）。 */
     public static class GenerateRequest {
+        /** 报告类型。 */
         public String type;
+        /** 选中的章节 ID 列表。 */
         public List<String> sections;
 
+        /** 无参构造，供反序列化使用。 */
         public GenerateRequest() {
         }
 
+        /** 构造生成请求。 */
         public GenerateRequest(String type, List<String> sections) {
             this.type = type;
             this.sections = sections;
         }
     }
 
+    /**
+     * 生成巡检报告。
+     *
+     * @param req       生成请求（类型与章节）
+     * @param principal 当前登录身份，用于折算资源范围
+     * @return 报告 ID；生成失败返回 500
+     */
     @PostMapping("/api/v1/report/generate")
     @RequirePermission("report:export")
     public ResponseEntity<?> generate(@RequestBody(required = false) GenerateRequest req,
@@ -90,6 +106,12 @@ public class ReportController {
         }
     }
 
+    /**
+     * 下载指定报告 HTML；校验 ID 防止路径穿越，不存在返回 404。
+     *
+     * @param id 报告 ID
+     * @return HTML 内容
+     */
     @GetMapping("/api/v1/report/download")
     @RequirePermission("report:export")
     public ResponseEntity<?> download(@RequestParam(value = "id", required = false) String id) {
@@ -108,12 +130,14 @@ public class ReportController {
         return ResponseEntity.ok().contentType(HTML_UTF8).body(html);
     }
 
+    /** 列出历史报告。 */
     @GetMapping("/api/v1/report/history")
     @RequirePermission("report:read")
     public ResponseEntity<?> history() {
         return ResponseEntity.ok(Map.of("reports", generator.history()));
     }
 
+    /** 删除指定历史报告；ID 非法返回 400，删除失败返回 500。 */
     @DeleteMapping("/api/v1/report/history/{id}")
     @RequirePermission("report:export")
     public ResponseEntity<?> deleteReport(@PathVariable("id") String id) {
@@ -132,6 +156,7 @@ public class ReportController {
         return ResponseEntity.ok(Map.of("status", "ok"));
     }
 
+    /** 查询报告调度状态；调度未启用返回 503。 */
     @GetMapping("/api/v1/report/schedule")
     @RequirePermission("report:read")
     public ResponseEntity<?> scheduleStatus() {
@@ -141,6 +166,13 @@ public class ReportController {
         return ResponseEntity.ok(scheduler.status());
     }
 
+    /**
+     * 保存报告调度配置；范围、章节与保存人由服务端按当前身份强制覆盖。
+     *
+     * @param body      调度配置
+     * @param principal 当前登录身份
+     * @return 最新调度状态
+     */
     @PutMapping("/api/v1/report/schedule")
     @RequirePermission("report:export")
     public ResponseEntity<?> saveSchedule(@RequestBody(required = false) ReportScheduleConfig body,
@@ -172,6 +204,12 @@ public class ReportController {
         return ResponseEntity.ok(scheduler.status());
     }
 
+    /**
+     * 立即执行一次周期报告；执行出错返回 502 并携带运行记录与错误信息。
+     *
+     * @param principal 当前登录身份，用于折算范围与记录执行者
+     * @return 本次运行结果
+     */
     @PostMapping("/api/v1/report/schedule/run")
     @RequirePermission("report:export")
     public ResponseEntity<?> runSchedule(@RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
@@ -188,10 +226,12 @@ public class ReportController {
         return ResponseEntity.ok(run);
     }
 
+    /** 调度未启用时的统一 503 响应。 */
     private static ResponseEntity<?> scheduleDisabled() {
         return ResponseEntity.status(503).body(Map.of("error", "报告调度未启用"));
     }
 
+    /** 请求体 JSON 解析失败时返回 400，调度接口使用中文提示。 */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<?> invalidJson(HttpServletRequest request) {
         String uri = request == null ? "" : request.getRequestURI();

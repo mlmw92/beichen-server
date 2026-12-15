@@ -28,22 +28,40 @@ import java.util.TreeMap;
  */
 public class DockerService {
 
+    /**
+     * Docker 端点对外视图（不含 daemon 地址）。
+     *
+     * @param node       节点
+     * @param name       端点名
+     * @param reachable  是否可达
+     * @param unixSocket 是否 unix socket 地址
+     */
     public record EndpointView(String node, String name, boolean reachable, boolean unixSocket) {
     }
 
+    /** Docker daemon 直连失败异常。 */
     public static class DockerProxyException extends RuntimeException {
+        /** 使用错误信息构造异常。 */
         public DockerProxyException(String message) {
             super(message);
         }
     }
 
+    /** JSON 解析器。 */
     private static final ObjectMapper OM = new ObjectMapper();
+    /** 只读请求超时。 */
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(15);
+    /** 写请求超时。 */
     private static final Duration WRITE_TIMEOUT = Duration.ofSeconds(60);
+    /** 容器列表上限。 */
     private static final int MAX_CONTAINERS = 500;
+    /** 镜像列表上限。 */
     private static final int MAX_IMAGES = 500;
+    /** 日志响应字节上限。 */
     private static final int MAX_LOG_BYTES = 96 << 10;
+    /** 单行日志最大码点数。 */
     private static final int MAX_LOG_LINE_RUNES = 500;
+    /** 允许展示的标签前缀白名单。 */
     private static final List<String> LABEL_WHITELIST = List.of(
             "com.docker.compose.project",
             "com.docker.compose.service",
@@ -51,18 +69,23 @@ public class DockerService {
             "com.docker.compose.config-hash",
             "org.opencontainers.image.",
             "maintainer");
+    /** 时间格式化器。 */
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
+    /** 节点注册表。 */
     private final NodeRegistry nodes;
+    /** Docker HTTP 客户端。 */
     private final DockerHttpClient http = new DockerHttpClient();
 
+    /** 创建 DockerService 实例，接收NodeRegistry。 */
     public DockerService(NodeRegistry nodes) {
         this.nodes = nodes;
     }
 
     // ---- 端点 ----
 
+    /** 汇总各节点 Agent 上报的 Docker 端点，按主体数据范围过滤。 */
     public List<EndpointView> endpoints(AuthPrincipal p) {
         List<EndpointView> out = new ArrayList<>();
         if (nodes == null) {
@@ -89,6 +112,7 @@ public class DockerService {
         return out;
     }
 
+    /** 按节点与端点名查找最近上报的 Docker 端点。 */
     public Optional<DockerEndpoint> resolve(String node, String name) {
         if (nodes == null || node == null || name == null) {
             return Optional.empty();
@@ -112,10 +136,12 @@ public class DockerService {
         return Optional.empty();
     }
 
+    /** 判断端点是否在主体可访问范围内。 */
     public boolean inScope(AuthPrincipal p, DockerEndpoint ep) {
         return canAccess(p, ep.node());
     }
 
+    /** 全局主体或节点所属分组对主体开放时允许访问。 */
     private boolean canAccess(AuthPrincipal p, String node) {
         if (p == null || p.isGlobal()) {
             return true;
@@ -129,6 +155,7 @@ public class DockerService {
 
     // ---- 只读查询 ----
 
+    /** 查询 daemon 信息并整理为键值行。 */
     public ContainerQueryResult info(DockerEndpoint ep) {
         JsonNode info = getJson(ep, "/info");
         ContainerQueryResult res = ContainerQueryResult.create("docker.info", ep.name(), List.of("项目", "值"));
@@ -149,6 +176,7 @@ public class DockerService {
         return res;
     }
 
+    /** 查询容器列表（受上限截断）。 */
     public ContainerQueryResult containers(DockerEndpoint ep, boolean all) {
         JsonNode list = getJson(ep, "/containers/json?all=" + all);
         ContainerQueryResult res = ContainerQueryResult.create("docker.containers", ep.name(),
@@ -184,6 +212,7 @@ public class DockerService {
         return res;
     }
 
+    /** 查询容器详情并做白名单投影（环境变量只显示名称、标签只显示白名单键）。 */
     public ContainerQueryResult inspect(DockerEndpoint ep, String id) {
         JsonNode obj = getJson(ep, "/containers/" + urlPath(id) + "/json");
         ContainerQueryResult res = ContainerQueryResult.create("docker.inspect", ep.name(), List.of("项目", "值"));
@@ -232,6 +261,7 @@ public class DockerService {
         return res;
     }
 
+    /** 拉取容器日志：解复用 Docker 多路复用流，截断到字节/行数上限。 */
     public ContainerQueryResult logs(DockerEndpoint ep, String id, int tailLines, int sinceSeconds) {
         Map<String, String> q = new TreeMap<>();
         q.put("stdout", "true");
@@ -277,6 +307,7 @@ public class DockerService {
         return res;
     }
 
+    /** 查询镜像列表（受上限截断，统计悬空镜像）。 */
     public ContainerQueryResult images(DockerEndpoint ep) {
         JsonNode list = getJson(ep, "/images/json");
         ContainerQueryResult res = ContainerQueryResult.create("docker.images", ep.name(),
@@ -306,18 +337,22 @@ public class DockerService {
 
     // ---- 写操作 ----
 
+    /** 启动容器。 */
     public ContainerQueryResult start(DockerEndpoint ep, String id) {
         return lifecycle(ep, "docker.start", id, "start", 0, "已启动");
     }
 
+    /** 停止容器。 */
     public ContainerQueryResult stop(DockerEndpoint ep, String id, int timeout) {
         return lifecycle(ep, "docker.stop", id, "stop", timeout, "已停止");
     }
 
+    /** 重启容器。 */
     public ContainerQueryResult restart(DockerEndpoint ep, String id, int timeout) {
         return lifecycle(ep, "docker.restart", id, "restart", timeout, "已重启");
     }
 
+    /** 执行容器生命周期动作（timeout>0 时附加 t 参数）。 */
     private ContainerQueryResult lifecycle(DockerEndpoint ep, String kind, String id, String action,
                                            int timeout, String label) {
         String path = "/containers/" + urlPath(id) + "/" + action;
@@ -328,11 +363,13 @@ public class DockerService {
         return writeResult(kind, ep.name(), label + " 容器 " + id);
     }
 
+    /** 删除容器（不删卷）。 */
     public ContainerQueryResult removeContainer(DockerEndpoint ep, String id, boolean force) {
         write(ep, "DELETE", "/containers/" + urlPath(id) + "?force=" + force);
         return writeResult("docker.rm", ep.name(), "已删除容器 " + id + "（未删卷）");
     }
 
+    /** 删除镜像。 */
     public ContainerQueryResult removeImage(DockerEndpoint ep, String id, boolean force) {
         write(ep, "DELETE", "/images/" + urlPath(id) + "?force=" + force);
         return writeResult("docker.image.rm", ep.name(), "已删除镜像 " + id);
@@ -358,6 +395,7 @@ public class DockerService {
         };
     }
 
+    /** 容错解析整数（非法或 null 返回 0）。 */
     private static int parseIntSafe(String s) {
         try {
             return s == null ? 0 : Integer.parseInt(s.trim());
@@ -366,6 +404,7 @@ public class DockerService {
         }
     }
 
+    /** 构造单行写操作结果。 */
     private ContainerQueryResult writeResult(String kind, String endpoint, String msg) {
         ContainerQueryResult res = ContainerQueryResult.create(kind, endpoint, List.of("结果"));
         res.addRow(msg);
@@ -375,6 +414,7 @@ public class DockerService {
 
     // ---- 底层调用 ----
 
+    /** 发送 GET 并解析 JSON 响应。 */
     private JsonNode getJson(DockerEndpoint ep, String path) {
         byte[] body = getRaw(ep, path);
         try {
@@ -384,6 +424,7 @@ public class DockerService {
         }
     }
 
+    /** 发送 GET，非 2xx 抛 DockerProxyException。 */
     private byte[] getRaw(DockerEndpoint ep, String path) {
         DockerHttpClient.Response resp = http.call(ep, "GET", path, READ_TIMEOUT);
         if (resp.status() < 200 || resp.status() > 299) {
@@ -392,6 +433,7 @@ public class DockerService {
         return resp.body();
     }
 
+    /** 发送写请求，非 2xx 抛异常（304 给出状态未变提示）。 */
     private void write(DockerEndpoint ep, String method, String path) {
         DockerHttpClient.Response resp = http.call(ep, method, path, WRITE_TIMEOUT);
         if (resp.status() >= 200 && resp.status() <= 299) {
@@ -403,6 +445,7 @@ public class DockerService {
         throw new DockerProxyException(statusError(ep, resp.status(), resp.body()));
     }
 
+    /** 构造 daemon 状态码错误信息（截断响应体）。 */
     private static String statusError(DockerEndpoint ep, int status, byte[] body) {
         String msg = new String(body == null ? new byte[0] : body, StandardCharsets.UTF_8).trim();
         if (msg.isEmpty()) {
@@ -414,10 +457,12 @@ public class DockerService {
 
     // ---- 投影小工具 ----
 
+    /** URL 路径段编码（空格转 %20）。 */
     private static String urlPath(String id) {
         return URLEncoder.encode(id, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
+    /** 拼接 URL 查询串。 */
     private static String query(Map<String, String> params) {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, String> e : params.entrySet()) {
@@ -431,6 +476,7 @@ public class DockerService {
         return sb.toString();
     }
 
+    /** 解复用 Docker 日志多路复用流（8 字节头 + 负载）；格式不匹配时原样返回。 */
     private static byte[] demuxLogs(byte[] b) {
         if (b.length < 8) {
             return b;
@@ -455,6 +501,7 @@ public class DockerService {
         return out.toByteArray();
     }
 
+    /** 拼接容器状态与健康检查信息。 */
     private static String stateText(String status, JsonNode health) {
         String s = fallback(status, "—");
         if (health == null || health.isNull() || health.isMissingNode()) {
@@ -468,6 +515,7 @@ public class DockerService {
         return s + "）";
     }
 
+    /** 格式化重启策略文本。 */
     private static String restartPolicyText(String name, int maxRetry) {
         name = fallback(name, "no");
         if ("on-failure".equals(name) && maxRetry > 0) {
@@ -476,6 +524,7 @@ public class DockerService {
         return name;
     }
 
+    /** 仅提取环境变量名称（按名称排序）。 */
     private static String envNames(JsonNode env) {
         if (env == null || !env.isArray()) {
             return "";
@@ -493,6 +542,7 @@ public class DockerService {
         return String.join(", ", names);
     }
 
+    /** 按白名单前缀过滤标签并格式化。 */
     private static String whitelistedLabels(JsonNode labels) {
         if (labels == null || !labels.isObject() || labels.size() == 0) {
             return "";
@@ -508,6 +558,7 @@ public class DockerService {
         return String.join(", ", out);
     }
 
+    /** 判断标签键是否命中白名单前缀。 */
     private static boolean labelAllowed(String key) {
         for (String p : LABEL_WHITELIST) {
             if (key.startsWith(p)) {
@@ -517,6 +568,7 @@ public class DockerService {
         return false;
     }
 
+    /** 格式化挂载信息（优先 Mounts，回退 Binds）。 */
     private static String inspectMounts(JsonNode mounts, JsonNode binds) {
         List<String> parts = new ArrayList<>();
         if (mounts != null && mounts.isArray()) {
@@ -533,6 +585,7 @@ public class DockerService {
         return String.join("；", parts);
     }
 
+    /** 格式化详情中的端口映射。 */
     private static String inspectPorts(JsonNode ports) {
         if (ports == null || !ports.isObject() || ports.size() == 0) {
             return "";
@@ -555,6 +608,7 @@ public class DockerService {
         return String.join(", ", parts);
     }
 
+    /** 格式化容器网络与 IP。 */
     private static String inspectNetworks(JsonNode networks) {
         if (networks == null || !networks.isObject() || networks.size() == 0) {
             return "";
@@ -570,6 +624,7 @@ public class DockerService {
         return String.join(", ", parts);
     }
 
+    /** 格式化列表中的端口映射。 */
     private static String formatPorts(JsonNode ports) {
         if (ports == null || !ports.isArray()) {
             return "";
@@ -589,6 +644,7 @@ public class DockerService {
         return String.join(", ", parts);
     }
 
+    /** 格式化镜像标签（无标签返回 <none>:<none>）。 */
     private static String imageTag(JsonNode tags) {
         List<String> out = new ArrayList<>();
         if (tags != null && tags.isArray()) {
@@ -606,6 +662,7 @@ public class DockerService {
         return String.join(", ", out);
     }
 
+    /** 截取 ID 前 12 位。 */
     private static String shortID(String id) {
         if (id == null) {
             return "";
@@ -613,6 +670,7 @@ public class DockerService {
         return id.length() > 12 ? id.substring(0, 12) : id;
     }
 
+    /** 格式化 Unix 秒时间戳（非正值返回 —）。 */
     private static String formatUnixSeconds(long sec) {
         if (sec <= 0) {
             return "—";
@@ -620,6 +678,7 @@ public class DockerService {
         return TIME_FMT.format(Instant.ofEpochSecond(sec));
     }
 
+    /** 将字节数格式化为可读单位。 */
     private static String humanBytes(long n) {
         if (n < 1024) {
             return n + " B";
@@ -635,14 +694,17 @@ public class DockerService {
         return String.format(Locale.ROOT, "%.2f PiB", v / 1024);
     }
 
+    /** 布尔转「是/否」。 */
     private static String boolText(boolean b) {
         return b ? "是" : "否";
     }
 
+    /** 空值回退到默认值。 */
     private static String fallback(String v, String def) {
         return v == null || v.trim().isEmpty() ? def : v;
     }
 
+    /** 按码点截断字符串并追加省略号。 */
     private static String truncate(String s, int max) {
         if (s == null) {
             return "";
@@ -654,6 +716,7 @@ public class DockerService {
         return new String(cps, 0, max) + "…";
     }
 
+    /** 读取 JSON 字段文本（缺失或 null 返回空串）。 */
     private static String text(JsonNode node, String field) {
         if (node == null) {
             return "";
@@ -662,6 +725,7 @@ public class DockerService {
         return v == null || v.isNull() ? "" : v.asText("");
     }
 
+    /** 读取 JSON 字段整数值（缺失或 null 返回 0）。 */
     private static int intVal(JsonNode node, String field) {
         if (node == null) {
             return 0;
@@ -670,6 +734,7 @@ public class DockerService {
         return v == null || v.isNull() ? 0 : v.asInt(0);
     }
 
+    /** 读取 JSON 字段长整数值（缺失或 null 返回 0）。 */
     private static long longVal(JsonNode node, String field) {
         if (node == null) {
             return 0;
@@ -678,6 +743,7 @@ public class DockerService {
         return v == null || v.isNull() ? 0 : v.asLong(0);
     }
 
+    /** 将 JSON 字符串数组追加到列表。 */
     private static void appendTexts(List<String> out, JsonNode arr) {
         if (arr != null && arr.isArray()) {
             for (JsonNode n : arr) {

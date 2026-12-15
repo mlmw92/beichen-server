@@ -21,16 +21,28 @@ import java.util.Map;
 @Repository
 public class InspectStore {
 
+    /** 默认记录条数。 */
     private static final int DEFAULT_RUN_LIMIT = 50;
+    /** 默认差异项条数。 */
     private static final int DEFAULT_FINDING_LIMIT = 500;
+    /** 默认快照条数。 */
     private static final int DEFAULT_SNAPSHOT_LIMIT = 50;
 
-    /** 巡检记录里的资产成员：用于受限用户按节点过滤历史记录。 */
+    /**
+     * 巡检记录里的资产成员：用于受限用户按节点过滤历史记录。
+     *
+     * @param assetId   资产 ID
+     * @param node      巡检时资产所在节点
+     * @param baselined 是否首次建立基线
+     * @param findings  该资产产生的差异数
+     */
     public record RunMember(long assetId, String node, boolean baselined, int findings) {
     }
 
+    /** JDBC 模板。 */
     private final JdbcTemplate jdbc;
 
+    /** 创建 InspectStore 实例，接收JdbcTemplate。 */
     public InspectStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
         ensureTables();
@@ -182,6 +194,7 @@ public class InspectStore {
         });
     }
 
+    /** 读取 INSERT 返回的自增主键。 */
     private static long generatedKey(PreparedStatement ps) throws java.sql.SQLException {
         try (java.sql.ResultSet keys = ps.getGeneratedKeys()) {
             if (keys.next()) {
@@ -250,10 +263,16 @@ public class InspectStore {
                 rs.getLong("at"), rs.getLong("baseline_asset_id")), runId, n);
     }
 
-    /** 报告侧按节点可见的差异项结果：visible=false 表示该记录对当前范围不可见。 */
+    /**
+     * 报告侧按节点可见的差异项结果：visible=false 表示该记录对当前范围不可见。
+     *
+     * @param findings 可见差异项
+     * @param visible  记录是否对当前范围可见
+     */
     public record FindingsResult(List<InspectFinding> findings, boolean visible) {
     }
 
+    /** 成员节点表达式：优先取资产当前节点，资产已删除时回退到巡检时的节点快照。 */
     private static String memberNodeExpr(String assetAlias) {
         return "COALESCE(" + assetAlias + ".node, m.node_at_run)";
     }
@@ -415,6 +434,7 @@ public class InspectStore {
         return new Snapshot(head.id(), head.assetId(), head.takenAt(), snapshotFields(head.id()));
     }
 
+    /** 读取快照字段映射（按 key 排序）。 */
     public Map<String, String> snapshotFields(long snapshotId) {
         Map<String, String> out = new LinkedHashMap<>();
         jdbc.query("SELECT `key`, `value` FROM snapshot_fields WHERE snapshot_id=? ORDER BY `key`",
@@ -434,6 +454,7 @@ public class InspectStore {
                 rs.getLong("taken_at"), null), assetId, n);
     }
 
+    /** 查询某资产类型的基线，无则返回 null。 */
     public Baseline baselineForType(String typeKey) {
         try {
             return jdbc.queryForObject("""
@@ -462,6 +483,7 @@ public class InspectStore {
         jdbc.update("DELETE FROM inspect_baselines WHERE type_key=?", typeKey);
     }
 
+    /** 列出全部基线（按类型排序）。 */
     public List<Baseline> baselines() {
         return jdbc.query("""
                 SELECT type_key, asset_id, asset_key, snapshot_id, set_by, set_at
@@ -471,6 +493,7 @@ public class InspectStore {
                 rs.getString("set_by"), rs.getLong("set_at")));
     }
 
+    /** 生成 n 个逗号分隔的 JDBC 占位符。 */
     private static String placeholders(int n) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < n; i++) {

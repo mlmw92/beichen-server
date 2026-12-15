@@ -15,18 +15,25 @@ import org.slf4j.LoggerFactory;
  */
 public class NotifyStore {
 
+    /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(NotifyStore.class);
 
+    /** 配置文档命名空间。 */
     public static final String NAMESPACE = "notify";
 
+    /** 配置持久化器。 */
     private final ConfigDocumentPersister persister;
+    /** YAML 序列化器。 */
     private final YAMLMapper yaml = YAMLMapper.builder()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
             .build();
+    /** 当前通知配置。 */
     private NotifyConfig current = new NotifyConfig();
+    /** 加载错误（非空时禁止写入）。 */
     private RuntimeException loadError;
 
+    /** 创建 NotifyStore 实例，接收ConfigDocumentStore、KeyMaterial。 */
     public NotifyStore(ConfigDocumentStore documents, KeyMaterial keys) {
         this(documents, keys.masterKey());
     }
@@ -36,6 +43,7 @@ public class NotifyStore {
         load();
     }
 
+    /** 加载并解析通知配置；失败时记录错误并禁止写入。 */
     private void load() {
         byte[] data;
         try {
@@ -92,6 +100,7 @@ public class NotifyStore {
         current = merged;
     }
 
+    /** 判断字符串是否为 null 或空白。 */
     private static boolean isBlank(String value) {
         return value == null || value.trim().isEmpty();
     }
