@@ -1,10 +1,19 @@
 package com.inspur.beichen.ops;
 
+import com.inspur.beichen.approval.ApprovalConfig;
+import com.inspur.beichen.approval.ApprovalGate;
+import com.inspur.beichen.approval.ApprovalRequest;
+import com.inspur.beichen.audit.AuditEvent;
+import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthFilter;
 import com.inspur.beichen.auth.AuthPrincipal;
 import com.inspur.beichen.auth.RequirePermission;
 import com.inspur.beichen.node.Node;
 import com.inspur.beichen.node.NodeRegistry;
+import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -13,12 +22,23 @@ import java.util.*;
 @RestController
 public class OpsController {
 
+    private static final Logger LOG = LoggerFactory.getLogger(OpsController.class);
+
     private final OpsService ops;
     private final NodeRegistry nodes;
+    private final ApprovalGate approvalGate;
+    private final AuditStore audit;
 
-    public OpsController(OpsService ops, NodeRegistry nodes) {
+    @Autowired
+    public OpsController(OpsService ops, NodeRegistry nodes, ApprovalGate approvalGate, AuditStore audit) {
         this.ops = ops;
         this.nodes = nodes;
+        this.approvalGate = approvalGate;
+        this.audit = audit;
+    }
+
+    public OpsController(OpsService ops, NodeRegistry nodes) {
+        this(ops, nodes, null, null);
     }
 
     @GetMapping("/api/v1/ops/actions")
@@ -29,7 +49,7 @@ public class OpsController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("actions", ops.actions());
         body.put("permissions", Map.of("read", "ops:read", "exec", "ops:exec"));
-        body.put("dangerRules", List.of());
+        body.put("dangerRules", DangerRules.rules());
         if (node != null && !node.isBlank()) {
             if (!visible(principal, node)) {
                 return ResponseEntity.status(404).body(Map.of("error", "节点不存在"));
@@ -90,9 +110,42 @@ public class OpsController {
         if (!visible(principal, req.node())) {
             return ResponseEntity.status(404).body(Map.of("error", "节点不存在"));
         }
+        Node nd = nodes.get(req.node()).orElse(null);
+        if (nd == null) {
+            return ResponseEntity.status(404).body(Map.of("error", "节点不存在"));
+        }
+        if (!"online".equals(nd.status)) {
+            return ResponseEntity.status(409).body(Map.of("error",
+                    "节点 " + nd.hostname + " 当前不在线（状态 " + nd.status + "），指令无法下发"));
+        }
+
+        OpsService.ValidatedAction checked;
         try {
-            OpsTask t = ops.create(req.node(), req.kind(), req.params(),
+            checked = ops.validateAction(req.kind(), req.params());
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+        OpsAction action = checked.action();
+
+        // 双人复核：写类动作在开启审批后不再直接下发，而是登记成待审批单并返回 202。
+        // 位置在参数校验之后、创建任务之前：参数本来就写错的请求不该推给审批人。
+        if (!action.readOnly() && approvalGate != null) {
+            ApprovalRequest approval = new ApprovalRequest();
+            approval.node = nd.hostname;
+            approval.params = checked.params();
+            approval.reason = req.reason();
+            approval.title = action.title() + "（写操作） @ " + nd.hostname;
+            ResponseEntity<?> pending = approvalGate.check(request, principal,
+                    ApprovalConfig.ENTRY_OPS_WRITE, action.kind(), action.readOnly(), approval);
+            if (pending != null) {
+                return pending;
+            }
+        }
+
+        try {
+            OpsTask t = ops.create(req.node(), action.kind(), checked.params(),
                     principal == null ? "" : principal.username(), request.getRemoteAddr(), req.reason());
+            recordCreateAudit(request, principal, t, req.reason());
             return ResponseEntity.status(201).body(Map.of("task", view(t)));
         } catch (OpsService.UnsupportedActionException e) {
             return ResponseEntity.status(409).body(Map.of("error", e.getMessage()));
@@ -118,9 +171,19 @@ public class OpsController {
             if (n.isEmpty() || !seen.add(n)) continue;
             if (!visible(principal, n)) {
                 problems.add(new OpsService.BatchItem(n, null, null, false, "节点不存在"));
-            } else {
-                eligible.add(n);
+                continue;
             }
+            Node nd = nodes.get(n).orElse(null);
+            if (nd == null) {
+                problems.add(new OpsService.BatchItem(n, null, null, false, "节点不存在"));
+                continue;
+            }
+            if (!"online".equals(nd.status)) {
+                problems.add(new OpsService.BatchItem(n, null, null, false,
+                        "节点 " + n + " 不在线（状态 " + nd.status + "）：指令只能随上报响应送回"));
+                continue;
+            }
+            eligible.add(n);
         }
         if (eligible.isEmpty()) {
             return ResponseEntity.status(409).body(Map.of(
@@ -129,13 +192,45 @@ public class OpsController {
                             "total", problems.size(), "created", 0, "failed", problems.size(),
                             "items", problems)));
         }
+
+        OpsService.ValidatedAction checked;
         try {
-            OpsService.BatchResult result = ops.createBatch(eligible, req.kind(), req.params(),
+            checked = ops.validateAction(req.kind(), req.params());
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+        OpsAction action = checked.action();
+
+        // 批量同样要拦：只拦单条、放过批量等于给审批留了一条多节点旁路。
+        // 审批单只覆盖通过前置检查的节点（eligible），跳过的数量记在 extra 里。
+        if (!action.readOnly() && approvalGate != null) {
+            Map<String, String> extra = new LinkedHashMap<>();
+            extra.put("nodes", String.valueOf(eligible.size()));
+            if (!problems.isEmpty()) {
+                extra.put("skipped", String.valueOf(problems.size()));
+            }
+            ApprovalRequest approval = new ApprovalRequest();
+            approval.node = eligible.get(0);
+            approval.nodes = new ArrayList<>(eligible);
+            approval.params = checked.params();
+            approval.reason = req.reason();
+            approval.extra = extra;
+            approval.title = action.title() + "（写操作） @ " + eligible.size() + " 个节点";
+            ResponseEntity<?> pending = approvalGate.check(request, principal,
+                    ApprovalConfig.ENTRY_OPS_WRITE, action.kind(), action.readOnly(), approval);
+            if (pending != null) {
+                return pending;
+            }
+        }
+
+        try {
+            OpsService.BatchResult result = ops.createBatch(eligible, action.kind(), checked.params(),
                     principal == null ? "" : principal.username(), request.getRemoteAddr(), req.reason());
             List<OpsService.BatchItem> items = new ArrayList<>(problems);
             items.addAll(result.items());
             int created = result.created();
             int failed = items.size() - created;
+            recordBatchAudit(request, principal, result, items.size(), created, failed, req.reason());
             Map<String, Object> batch = new LinkedHashMap<>();
             batch.put("batchId", result.batchId());
             batch.put("kind", result.kind());
@@ -206,6 +301,78 @@ public class OpsController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
+    }
+
+    private void recordCreateAudit(HttpServletRequest request, AuthPrincipal principal,
+                                   OpsTask task, String reason) {
+        if (audit == null) {
+            return;
+        }
+        try {
+            AuditEvent e = new AuditEvent();
+            e.user = principal == null || principal.username() == null ? "" : principal.username();
+            e.method = request == null ? "POST" : request.getMethod();
+            e.path = request == null ? "/api/v1/ops/tasks" : request.getRequestURI();
+            e.status = 201;
+            e.remoteIP = clientIP(request);
+            e.succeeded = true;
+            e.category = "ops";
+            e.action = "create:" + task.kind;
+            e.detail = "节点 " + task.node + " 下发动作 " + task.kind + "（任务 " + task.id
+                    + reasonSuffix(reason) + "）";
+            audit.record(e);
+        } catch (RuntimeException ignored) {
+            // 审计失败不阻断任务创建
+        }
+        LOG.info("已创建操作任务: id={}, node={}, kind={}, operator={}",
+                task.id, task.node, task.kind, principal == null ? "" : principal.username());
+    }
+
+    private void recordBatchAudit(HttpServletRequest request, AuthPrincipal principal,
+                                  OpsService.BatchResult result, int total, int created,
+                                  int failed, String reason) {
+        if (audit == null) {
+            return;
+        }
+        try {
+            AuditEvent e = new AuditEvent();
+            e.user = principal == null || principal.username() == null ? "" : principal.username();
+            e.method = request == null ? "POST" : request.getMethod();
+            e.path = request == null ? "/api/v1/ops/tasks/batch" : request.getRequestURI();
+            e.status = 201;
+            e.remoteIP = clientIP(request);
+            e.succeeded = true;
+            e.category = "ops";
+            e.action = "create-batch:" + result.kind();
+            e.detail = "批量下发 " + result.kind() + "：目标 " + total + " 台，成功 " + created
+                    + "、失败 " + failed + "（批次 " + result.batchId() + reasonSuffix(reason) + "）";
+            audit.record(e);
+        } catch (RuntimeException ignored) {
+            // 审计失败不阻断任务创建
+        }
+        LOG.info("已创建批量操作任务: batch={}, kind={}, total={}, created={}, failed={}, operator={}",
+                result.batchId(), result.kind(), total, created, failed,
+                principal == null ? "" : principal.username());
+    }
+
+    private static String reasonSuffix(String reason) {
+        return reason == null || reason.isBlank() ? "" : "，原因：" + reason.strip();
+    }
+
+    private static String clientIP(HttpServletRequest request) {
+        if (request == null) {
+            return "";
+        }
+        String addr = request.getRemoteAddr();
+        if (addr == null) {
+            return "";
+        }
+        addr = addr.strip();
+        int colon = addr.lastIndexOf(':');
+        if (colon > 0 && addr.indexOf(':') == colon && colon < addr.length() - 1) {
+            return addr.substring(0, colon);
+        }
+        return addr;
     }
 
     private OpsTask view(OpsTask t) {

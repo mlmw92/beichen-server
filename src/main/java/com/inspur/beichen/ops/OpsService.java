@@ -33,6 +33,10 @@ public class OpsService {
     public record CancelResult(int cancelled, int failed, List<CancelItem> items) {
     }
 
+    /** 已校验的动作与归一化后的参数；供接口层在审批门禁前做参数校验。 */
+    public record ValidatedAction(OpsAction action, Map<String, String> params) {
+    }
+
     private static final int MAX_BATCH_NODES = 200;
 
     private final OpsStore store;
@@ -42,16 +46,23 @@ public class OpsService {
     }
 
     public List<OpsAction> actions() {
-        return OpsCatalog.readOnlyActions();
+        return OpsCatalog.actions();
     }
 
-    public OpsTask create(String node, String kind, Map<String, String> params,
-                          String actor, String ip, String reason) {
+    /** 校验动作与参数，返回动作规格与归一化参数；未知动作或参数不合法抛 IllegalArgumentException。 */
+    public ValidatedAction validateAction(String kind, Map<String, String> params) {
         OpsAction action = OpsCatalog.find(kind);
         if (action == null) {
             throw new IllegalArgumentException("未知动作: " + kind);
         }
-        Map<String, String> normalized = validate(action, params);
+        return new ValidatedAction(action, validate(action, params));
+    }
+
+    public OpsTask create(String node, String kind, Map<String, String> params,
+                          String actor, String ip, String reason) {
+        ValidatedAction checked = validateAction(kind, params);
+        OpsAction action = checked.action();
+        Map<String, String> normalized = checked.params();
         if (node == null || node.isBlank()) {
             throw new IllegalArgumentException("必须指定目标节点");
         }
@@ -61,11 +72,9 @@ public class OpsService {
 
     public BatchResult createBatch(List<String> nodes, String kind, Map<String, String> params,
                                    String actor, String ip, String reason) {
-        OpsAction action = OpsCatalog.find(kind);
-        if (action == null) {
-            throw new IllegalArgumentException("未知动作: " + kind);
-        }
-        Map<String, String> normalized = validate(action, params);
+        ValidatedAction checked = validateAction(kind, params);
+        OpsAction action = checked.action();
+        Map<String, String> normalized = checked.params();
         List<String> targets = dedupe(nodes);
         if (targets.isEmpty()) {
             throw new IllegalArgumentException("必须指定至少一个目标节点");
