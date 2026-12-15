@@ -1,5 +1,6 @@
 package com.inspur.beichen.approval;
 
+import com.inspur.beichen.container.DockerService;
 import com.inspur.beichen.node.AgentUpgradeService;
 import com.inspur.beichen.node.Node;
 import com.inspur.beichen.node.NodeRegistry;
@@ -23,17 +24,24 @@ public class ApprovalExecutor {
     private final NodeRegistry nodes;
     private final OpsService ops;
     private final AgentUpgradeService agentUpgrade;
+    private final DockerService docker;
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
-        this(defense, nodes, ops, null);
+        this(defense, nodes, ops, null, null);
     }
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade) {
+        this(defense, nodes, ops, agentUpgrade, null);
+    }
+
+    public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
+                            AgentUpgradeService agentUpgrade, DockerService docker) {
         this.defense = defense;
         this.nodes = nodes;
         this.ops = ops;
         this.agentUpgrade = agentUpgrade;
+        this.docker = docker;
     }
 
     public String execute(ApprovalRequest req) {
@@ -44,8 +52,18 @@ public class ApprovalExecutor {
             case ApprovalConfig.ENTRY_DEFENSE -> executeDefense(req);
             case ApprovalConfig.ENTRY_OPS_WRITE -> executeOps(req);
             case ApprovalConfig.ENTRY_AGENT_UPGRADE -> executeAgentUpgrade(req);
+            case ApprovalConfig.ENTRY_DOCKER_WRITE -> executeDocker(req);
             default -> throw new IllegalStateException("审批入口尚未启用: " + req.kind);
         };
+    }
+
+    /** 执行已批准的 Docker 写操作：Server 直连 daemon，按审批单里的端点与参数重新解析。 */
+    private String executeDocker(ApprovalRequest req) {
+        if (docker == null) {
+            throw new IllegalStateException("Docker 管理面未启用");
+        }
+        docker.executeApproved(req.params);
+        return "docker-" + Long.toString(System.currentTimeMillis(), 36);
     }
 
     /**

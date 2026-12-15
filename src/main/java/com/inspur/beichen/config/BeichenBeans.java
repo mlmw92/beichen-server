@@ -38,6 +38,7 @@ import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.metrics.VmQueryClient;
 import com.inspur.beichen.node.AgentUpgradeService;
 import com.inspur.beichen.node.NodeRegistry;
+import com.inspur.beichen.container.DockerService;
 import com.inspur.beichen.ops.OpsFileStore;
 import com.inspur.beichen.ops.OpsService;
 import com.inspur.beichen.security.DefenseStore;
@@ -209,9 +210,14 @@ public class BeichenBeans {
     }
 
     @Bean
+    public DockerService dockerService(NodeRegistry nodes) {
+        return new DockerService(nodes);
+    }
+
+    @Bean
     public ApprovalExecutor approvalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
-                                             AgentUpgradeService agentUpgrade) {
-        return new ApprovalExecutor(defense, nodes, ops, agentUpgrade);
+                                             AgentUpgradeService agentUpgrade, DockerService docker) {
+        return new ApprovalExecutor(defense, nodes, ops, agentUpgrade, docker);
     }
 
     @Bean
