@@ -45,6 +45,23 @@ class LegacyConfigLoaderTest {
         assertEquals("test-secret", cfg.auth().secret());
         assertTrue(cfg.agentAuth().enabled());
         assertEquals("agent-secret", cfg.agentAuth().secret());
+        assertEquals("/var/lib/monitor-server", cfg.dataDir());
+    }
+
+    @Test
+    void loadsDataDir() throws Exception {
+        Path file = tmp.resolve("server.yaml");
+        Files.writeString(file, """
+                tsdb:
+                  addr: "http://127.0.0.1:8428"
+                database:
+                  dsn: "user:pass@tcp(127.0.0.1:3306)/yingzhao"
+                dataDir: "/srv/beichen"
+                """);
+
+        LegacyConfig cfg = new LegacyConfigLoader().load(file);
+
+        assertEquals("/srv/beichen", cfg.dataDir());
     }
 
     @Test

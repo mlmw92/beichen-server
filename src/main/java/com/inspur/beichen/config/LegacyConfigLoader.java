@@ -66,7 +66,8 @@ public final class LegacyConfigLoader {
                     str(root.get("webDir")),
                     intOr(root.get("offlineTimeout"), 60),
                     strOr(root.get("agentBinDir"), "./dist"),
-                    strOr(root.get("agentScriptPath"), "./deploy/agent-install.sh"));
+                    strOr(root.get("agentScriptPath"), "./deploy/agent-install.sh"),
+                    strOr(root.get("dataDir"), LegacyConfig.DEFAULT_DATA_DIR));
         }
     }
 

@@ -1,6 +1,7 @@
 package com.inspur.beichen.approval;
 
 import com.inspur.beichen.container.DockerService;
+import com.inspur.beichen.container.K8sService;
 import com.inspur.beichen.node.AgentUpgradeService;
 import com.inspur.beichen.node.Node;
 import com.inspur.beichen.node.NodeRegistry;
@@ -11,6 +12,7 @@ import com.inspur.beichen.security.DefenseTask;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -25,23 +27,30 @@ public class ApprovalExecutor {
     private final OpsService ops;
     private final AgentUpgradeService agentUpgrade;
     private final DockerService docker;
+    private final K8sService k8s;
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
-        this(defense, nodes, ops, null, null);
+        this(defense, nodes, ops, null, null, null);
     }
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade) {
-        this(defense, nodes, ops, agentUpgrade, null);
+        this(defense, nodes, ops, agentUpgrade, null, null);
     }
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade, DockerService docker) {
+        this(defense, nodes, ops, agentUpgrade, docker, null);
+    }
+
+    public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
+                            AgentUpgradeService agentUpgrade, DockerService docker, K8sService k8s) {
         this.defense = defense;
         this.nodes = nodes;
         this.ops = ops;
         this.agentUpgrade = agentUpgrade;
         this.docker = docker;
+        this.k8s = k8s;
     }
 
     public String execute(ApprovalRequest req) {
@@ -137,6 +146,9 @@ public class ApprovalExecutor {
     }
 
     private String executeOps(ApprovalRequest req) {
+        if (isContainerWriteKind(req.opsKind)) {
+            return executeK8s(req);
+        }
         if (ops == null) {
             throw new IllegalStateException("下行操作通道未启用");
         }
@@ -157,6 +169,39 @@ public class ApprovalExecutor {
         }
         return ops.create(targets.get(0), req.opsKind, req.params,
                 req.requester, req.requesterIP, req.reason).id;
+    }
+
+    private static boolean isContainerWriteKind(String kind) {
+        return "container.restart".equals(kind) || "container.scale".equals(kind)
+                || "container.delete".equals(kind);
+    }
+
+    /** 执行已批准的 K8s 写操作：Server 直连 apiserver，不创建下行任务。 */
+    private String executeK8s(ApprovalRequest req) {
+        if (k8s == null) {
+            throw new IllegalStateException("K8s 直连未启用（缺少 k8s-live.yaml 配置）");
+        }
+        Map<String, String> p = req.params == null ? Map.of() : req.params;
+        String cluster = p.getOrDefault("cluster", "");
+        String namespace = p.getOrDefault("namespace", "");
+        String kind = p.getOrDefault("kind", "");
+        String name = p.getOrDefault("name", "");
+        int replicas = 0;
+        String rawReplicas = p.get("replicas");
+        if (rawReplicas != null) {
+            try {
+                replicas = Integer.parseInt(rawReplicas.trim());
+            } catch (NumberFormatException ignored) {
+                // 交由服务侧按非法副本数报错
+            }
+        }
+        switch (req.opsKind == null ? "" : req.opsKind) {
+            case "container.restart" -> k8s.restartWorkload(cluster, namespace, kind, name);
+            case "container.scale" -> k8s.scaleWorkload(cluster, namespace, kind, name, replicas);
+            case "container.delete" -> k8s.deletePod(cluster, namespace, name);
+            default -> throw new IllegalStateException("未知的容器写动作");
+        }
+        return "k8s-" + Long.toString(System.currentTimeMillis(), 36);
     }
 
     static String normalizeWhitelistIP(String ip) {

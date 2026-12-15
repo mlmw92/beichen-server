@@ -39,6 +39,8 @@ import com.inspur.beichen.metrics.VmQueryClient;
 import com.inspur.beichen.node.AgentUpgradeService;
 import com.inspur.beichen.node.NodeRegistry;
 import com.inspur.beichen.container.DockerService;
+import com.inspur.beichen.container.K8sLiveConfig;
+import com.inspur.beichen.container.K8sService;
 import com.inspur.beichen.ops.OpsFileStore;
 import com.inspur.beichen.ops.OpsService;
 import com.inspur.beichen.security.DefenseStore;
@@ -79,7 +81,7 @@ public class BeichenBeans {
         }
         return new LegacyConfig(cfg.listen(), cfg.tsdb(), cfg.database(), auth, agentAuth,
                 cfg.logVictoriaLogs(), cfg.auditKeyFile(), cfg.webDir(), cfg.offlineTimeout(),
-                cfg.agentBinDir(), cfg.agentScriptPath());
+                cfg.agentBinDir(), cfg.agentScriptPath(), cfg.dataDir());
     }
 
     private static boolean isBlank(String value) {
@@ -214,10 +216,25 @@ public class BeichenBeans {
         return new DockerService(nodes);
     }
 
+    /** K8s 直连凭据文件：<dataDir>/k8s-live.yaml，每次查询时读取。 */
+    @Bean
+    public K8sLiveConfig k8sLiveConfig(LegacyConfig cfg) {
+        return new K8sLiveConfig(java.nio.file.Path.of(
+                cfg.dataDir() == null || cfg.dataDir().isBlank()
+                        ? LegacyConfig.DEFAULT_DATA_DIR : cfg.dataDir(),
+                "k8s-live.yaml"));
+    }
+
+    @Bean
+    public K8sService k8sService(K8sLiveConfig k8sLiveConfig) {
+        return new K8sService(k8sLiveConfig);
+    }
+
     @Bean
     public ApprovalExecutor approvalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
-                                             AgentUpgradeService agentUpgrade, DockerService docker) {
-        return new ApprovalExecutor(defense, nodes, ops, agentUpgrade, docker);
+                                             AgentUpgradeService agentUpgrade, DockerService docker,
+                                             K8sService k8s) {
+        return new ApprovalExecutor(defense, nodes, ops, agentUpgrade, docker, k8s);
     }
 
     @Bean
