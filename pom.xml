@@ -21,6 +21,7 @@
     <protobuf.version>3.25.1</protobuf.version>
     <snappy.version>0.4</snappy.version>
     <bouncycastle.version>1.78</bouncycastle.version>
+    <commons-compress.version>1.26.1</commons-compress.version>
   </properties>
   <dependencies>
     <dependency>
@@ -59,6 +60,11 @@
       <groupId>org.bouncycastle</groupId>
       <artifactId>bcprov-jdk18on</artifactId>
       <version>${bouncycastle.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-compress</artifactId>
+      <version>${commons-compress.version}</version>
     </dependency>
     <dependency>
       <groupId>com.fasterxml.jackson.dataformat</groupId>

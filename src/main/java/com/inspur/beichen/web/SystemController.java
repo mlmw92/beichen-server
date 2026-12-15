@@ -16,7 +16,7 @@ import java.util.Map;
 @RestController
 public class SystemController {
 
-    private static final String VERSION = "0.1.0-SNAPSHOT";
+    public static final String VERSION = "0.1.0-SNAPSHOT";
 
     private final ConfigDocumentStore documents;
     private final KeyMaterial keys;

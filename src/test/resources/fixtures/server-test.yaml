@@ -1,4 +1,5 @@
 listen: ":18080"
+dataDir: "./target/test-data"
 tsdb:
   backend: victoriametrics
   addr: "http://127.0.0.1:18428"

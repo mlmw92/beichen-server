@@ -21,6 +21,7 @@ public final class LegacyConfigLoader {
             Map<String, Object> auth = map(root.get("auth"));
             Map<String, Object> agentAuth = map(root.get("agentAuth"));
             Map<String, Object> logs = map(root.get("logVictoriaLogs"));
+            Map<String, Object> upgrade = map(root.get("upgrade"));
 
             String dsn = str(database.get("dsn"));
             if (dsn.isBlank()) {
@@ -69,7 +70,14 @@ public final class LegacyConfigLoader {
                     strOr(root.get("agentBinDir"), "./dist"),
                     strOr(root.get("agentScriptPath"), "./deploy/agent-install.sh"),
                     dataDir,
-                    strOr(root.get("reportDir"), LegacyConfig.defaultReportDir(dataDir)));
+                    strOr(root.get("reportDir"), LegacyConfig.defaultReportDir(dataDir)),
+                    new LegacyConfig.Upgrade(
+                            boolOr(upgrade.get("enabled"), true),
+                            strOr(upgrade.get("dir"), LegacyConfig.defaultUpgradeDir(dataDir)),
+                            strOr(upgrade.get("binDir"), "/usr/local/bin"),
+                            intOr(upgrade.get("backupKeep"), 3),
+                            boolOr(upgrade.get("useSystemd"), true),
+                            strOr(upgrade.get("service"), "monitor-server.service")));
         }
     }
 
@@ -97,5 +105,9 @@ public final class LegacyConfigLoader {
 
     private static boolean bool(Object value) {
         return value instanceof Boolean b && b;
+    }
+
+    private static boolean boolOr(Object value, boolean fallback) {
+        return value instanceof Boolean b ? b : fallback;
     }
 }

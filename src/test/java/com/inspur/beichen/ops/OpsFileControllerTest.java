@@ -14,6 +14,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
@@ -117,6 +119,21 @@ class OpsFileControllerTest {
 
         assertEquals(503, res.getStatusCode().value());
         assertTrue(String.valueOf(body(res).get("error")).contains("下行操作通道未启用"));
+    }
+
+    @Test
+    void multipartParseErrorsDoNotClaim256KiBLimit() {
+        ResponseEntity<?> tooLarge = controller.tooLarge(new MaxUploadSizeExceededException(512L * 1024 * 1024));
+        assertEquals(400, tooLarge.getStatusCode().value());
+        String tooLargeMsg = String.valueOf(body(tooLarge).get("error"));
+        assertTrue(tooLargeMsg.contains("上传大小上限"));
+        assertFalse(tooLargeMsg.contains("256 KiB"));
+
+        ResponseEntity<?> bad = controller.badMultipart(new MultipartException("bad boundary"));
+        assertEquals(400, bad.getStatusCode().value());
+        String badMsg = String.valueOf(body(bad).get("error"));
+        assertTrue(badMsg.contains("请求格式不合法") || badMsg.contains("bad boundary"));
+        assertFalse(badMsg.contains("256 KiB"));
     }
 
     @Test

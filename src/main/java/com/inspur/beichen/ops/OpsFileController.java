@@ -93,13 +93,13 @@ public class OpsFileController {
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<?> tooLarge(MaxUploadSizeExceededException e) {
         return ResponseEntity.badRequest().body(Map.of("error",
-                "解析上传内容失败（单文件上限 " + (OpsFileStore.MAX_BYTES >> 10) + " KiB）：文件过大"));
+                "解析上传内容失败：文件超过服务端上传大小上限"));
     }
 
     @ExceptionHandler(MultipartException.class)
     public ResponseEntity<?> badMultipart(MultipartException e) {
         return ResponseEntity.badRequest().body(Map.of("error",
-                "解析上传内容失败（单文件上限 " + (OpsFileStore.MAX_BYTES >> 10) + " KiB）："
+                "解析上传内容失败："
                         + (e.getMessage() == null ? "请求格式不合法" : e.getMessage())));
     }
 

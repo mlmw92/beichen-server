@@ -1,7 +1,15 @@
 listen: ":18080"
-# 运行时数据目录（默认 /var/lib/monitor-server）；报告目录默认取 <dataDir>/reports
+# 运行时数据目录（默认 /var/lib/monitor-server）；报告目录默认取 <dataDir>/reports，升级工作目录默认取 <dataDir>/upgrades
 # dataDir: "/var/lib/monitor-server"
 # reportDir: "/var/lib/monitor-server/reports"
+# Server 自身升级（默认启用）
+# upgrade:
+#   enabled: true
+#   dir: "/var/lib/monitor-server/upgrades"
+#   binDir: "/usr/local/bin"
+#   backupKeep: 3
+#   useSystemd: true
+#   service: "monitor-server.service"
 tsdb:
   backend: victoriametrics
   addr: "http://127.0.0.1:8428"

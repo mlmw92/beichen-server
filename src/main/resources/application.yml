@@ -5,9 +5,9 @@ spring:
     banner-mode: off
   servlet:
     multipart:
-      # 文件分发单文件上限 256KiB，上传请求体留出 multipart 边界与表单头开销
-      max-file-size: 320KB
-      max-request-size: 384KB
+      # 升级包单文件上限 500MB；文件分发 256KiB 上限由 OpsFileStore 业务校验
+      max-file-size: 500MB
+      max-request-size: 512MB
 server:
   port: ${BEICHEN_PORT:18080}
   shutdown: graceful

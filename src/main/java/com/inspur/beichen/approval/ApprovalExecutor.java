@@ -9,6 +9,9 @@ import com.inspur.beichen.ops.OpsService;
 import com.inspur.beichen.security.DefenseCommand;
 import com.inspur.beichen.security.DefenseStore;
 import com.inspur.beichen.security.DefenseTask;
+import com.inspur.beichen.upgrade.UpgradeException;
+import com.inspur.beichen.upgrade.UpgradeManager;
+import com.inspur.beichen.upgrade.UpgradeTask;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,29 +31,37 @@ public class ApprovalExecutor {
     private final AgentUpgradeService agentUpgrade;
     private final DockerService docker;
     private final K8sService k8s;
+    private final UpgradeManager upgrade;
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
-        this(defense, nodes, ops, null, null, null);
+        this(defense, nodes, ops, null, null, null, null);
     }
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade) {
-        this(defense, nodes, ops, agentUpgrade, null, null);
+        this(defense, nodes, ops, agentUpgrade, null, null, null);
     }
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade, DockerService docker) {
-        this(defense, nodes, ops, agentUpgrade, docker, null);
+        this(defense, nodes, ops, agentUpgrade, docker, null, null);
     }
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                             AgentUpgradeService agentUpgrade, DockerService docker, K8sService k8s) {
+        this(defense, nodes, ops, agentUpgrade, docker, k8s, null);
+    }
+
+    public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
+                            AgentUpgradeService agentUpgrade, DockerService docker, K8sService k8s,
+                            UpgradeManager upgrade) {
         this.defense = defense;
         this.nodes = nodes;
         this.ops = ops;
         this.agentUpgrade = agentUpgrade;
         this.docker = docker;
         this.k8s = k8s;
+        this.upgrade = upgrade;
     }
 
     public String execute(ApprovalRequest req) {
@@ -62,8 +73,29 @@ public class ApprovalExecutor {
             case ApprovalConfig.ENTRY_OPS_WRITE -> executeOps(req);
             case ApprovalConfig.ENTRY_AGENT_UPGRADE -> executeAgentUpgrade(req);
             case ApprovalConfig.ENTRY_DOCKER_WRITE -> executeDocker(req);
+            case ApprovalConfig.ENTRY_SYSTEM_UPGRADE -> executeSystemUpgrade(req);
             default -> throw new IllegalStateException("审批入口尚未启用: " + req.kind);
         };
+    }
+
+    /**
+     * 执行已批准的 Server 升级/回退：Extra 含 version 时走回退，否则应用当前待升级包。
+     * 返回升级任务号；调用方先落已执行状态，随后服务才重启。
+     */
+    private String executeSystemUpgrade(ApprovalRequest req) {
+        if (upgrade == null || !upgrade.isEnabled()) {
+            throw new IllegalStateException("升级功能未启用");
+        }
+        String version = req.extra == null ? "" : req.extra.getOrDefault("version", "");
+        String operator = req.requester == null ? "" : req.requester;
+        try {
+            UpgradeTask task = version != null && !version.isEmpty()
+                    ? upgrade.rollbackTo(version, operator)
+                    : upgrade.apply(operator);
+            return task == null || task.id == null ? "" : task.id;
+        } catch (UpgradeException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
     }
 
     /** 执行已批准的 Docker 写操作：Server 直连 daemon，按审批单里的端点与参数重新解析。 */

@@ -54,6 +54,8 @@ import com.inspur.beichen.report.ReportScheduler;
 import com.inspur.beichen.report.ReportScope;
 import com.inspur.beichen.report.StoreReportAssets;
 import com.inspur.beichen.report.VictoriaReportLogs;
+import com.inspur.beichen.upgrade.UpgradeController;
+import com.inspur.beichen.upgrade.UpgradeManager;
 import com.inspur.beichen.web.BodyLimitFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -65,8 +67,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 
 @Configuration
@@ -90,7 +94,8 @@ public class BeichenBeans {
         }
         return new LegacyConfig(cfg.listen(), cfg.tsdb(), cfg.database(), auth, agentAuth,
                 cfg.logVictoriaLogs(), cfg.auditKeyFile(), cfg.webDir(), cfg.offlineTimeout(),
-                cfg.agentBinDir(), cfg.agentScriptPath(), cfg.dataDir(), cfg.reportDir());
+                cfg.agentBinDir(), cfg.agentScriptPath(), cfg.dataDir(), cfg.reportDir(),
+                cfg.upgrade());
     }
 
     private static boolean isBlank(String value) {
@@ -242,8 +247,8 @@ public class BeichenBeans {
     @Bean
     public ApprovalExecutor approvalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops,
                                              AgentUpgradeService agentUpgrade, DockerService docker,
-                                             K8sService k8s) {
-        return new ApprovalExecutor(defense, nodes, ops, agentUpgrade, docker, k8s);
+                                             K8sService k8s, UpgradeManager upgradeManager) {
+        return new ApprovalExecutor(defense, nodes, ops, agentUpgrade, docker, k8s, upgradeManager);
     }
 
     @Bean
@@ -357,6 +362,34 @@ public class BeichenBeans {
     public ReportController reportController(ReportGenerator generator, ReportScheduler scheduler,
                                              NodeRegistry nodes) {
         return new ReportController(generator, scheduler, nodes);
+    }
+
+    /**
+     * 系统升级管理器：默认启用，工作目录默认 {@code <dataDir>/upgrades}。
+     * 禁用时返回 disabled 实例，接口统一返回 503/空列表（与 Go 版 upgrader=nil 一致）。
+     */
+    @Bean
+    public UpgradeManager upgradeManager(LegacyConfig cfg,
+                                         @Value("${beichen.config-file:./server.yaml}") String configPath) {
+        LegacyConfig.Upgrade uc = cfg.upgrade();
+        if (uc == null || !uc.enabled()) {
+            return UpgradeManager.disabled();
+        }
+        String webDir = isBlank(cfg.webDir()) ? "/etc/monitor-server/web" : cfg.webDir();
+        String agentBin = isBlank(cfg.agentBinDir()) ? "./dist" : cfg.agentBinDir();
+        String script = isBlank(cfg.agentScriptPath()) ? "./deploy/agent-install.sh" : cfg.agentScriptPath();
+        String dir = isBlank(uc.dir()) ? LegacyConfig.defaultUpgradeDir(cfg.dataDir()) : uc.dir();
+        String binDir = isBlank(uc.binDir()) ? "/usr/local/bin" : uc.binDir();
+        String service = isBlank(uc.service()) ? "monitor-server.service" : uc.service();
+        return new UpgradeManager(new UpgradeManager.Config(
+                Path.of(dir), Path.of(binDir), Path.of(webDir), Path.of(agentBin), Path.of(script),
+                uc.backupKeep(), uc.useSystemd(), service, AgentUpgradeService.VERSION,
+                Path.of(configPath), List.of()));
+    }
+
+    @Bean
+    public UpgradeController upgradeController(UpgradeManager upgradeManager, ApprovalGate approvalGate) {
+        return new UpgradeController(upgradeManager, approvalGate);
     }
 
     /**

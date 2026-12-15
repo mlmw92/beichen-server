@@ -83,6 +83,47 @@ class LegacyConfigLoaderTest {
     }
 
     @Test
+    void loadsUpgradeDefaultsAndConfiguredBlock() throws Exception {
+        Path file = tmp.resolve("server.yaml");
+        Files.writeString(file, """
+                tsdb:
+                  addr: "http://127.0.0.1:8428"
+                database:
+                  dsn: "user:pass@tcp(127.0.0.1:3306)/yingzhao"
+                dataDir: "/srv/beichen"
+                """);
+        LegacyConfig defaults = new LegacyConfigLoader().load(file);
+        assertTrue(defaults.upgrade().enabled());
+        assertEquals(java.nio.file.Path.of("/srv/beichen", "upgrades").toString(), defaults.upgrade().dir());
+        assertEquals("/usr/local/bin", defaults.upgrade().binDir());
+        assertEquals(3, defaults.upgrade().backupKeep());
+        assertTrue(defaults.upgrade().useSystemd());
+        assertEquals("monitor-server.service", defaults.upgrade().service());
+
+        Path configured = tmp.resolve("configured.yaml");
+        Files.writeString(configured, """
+                tsdb:
+                  addr: "http://127.0.0.1:8428"
+                database:
+                  dsn: "user:pass@tcp(127.0.0.1:3306)/yingzhao"
+                upgrade:
+                  enabled: false
+                  dir: "/tmp/upgrades"
+                  binDir: "/opt/bin"
+                  backupKeep: 5
+                  useSystemd: false
+                  service: "beichen.service"
+                """);
+        LegacyConfig cfg = new LegacyConfigLoader().load(configured);
+        assertFalse(cfg.upgrade().enabled());
+        assertEquals("/tmp/upgrades", cfg.upgrade().dir());
+        assertEquals("/opt/bin", cfg.upgrade().binDir());
+        assertEquals(5, cfg.upgrade().backupKeep());
+        assertFalse(cfg.upgrade().useSystemd());
+        assertEquals("beichen.service", cfg.upgrade().service());
+    }
+
+    @Test
     void rejectsMissingDatabaseDsn() throws Exception {
         Path file = tmp.resolve("server.yaml");
         Files.writeString(file, "listen: \":8080\"\ntsdb:\n  addr: http://vm:8428\n");
