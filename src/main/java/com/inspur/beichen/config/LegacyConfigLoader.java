@@ -30,6 +30,7 @@ public final class LegacyConfigLoader {
             if (tsdbAddr.isBlank()) {
                 throw new IllegalStateException("tsdb.addr 不能为空");
             }
+            String dataDir = strOr(root.get("dataDir"), LegacyConfig.DEFAULT_DATA_DIR);
             return new LegacyConfig(
                     str(root.getOrDefault("listen", ":8080")),
                     new LegacyConfig.Tsdb(
@@ -67,7 +68,8 @@ public final class LegacyConfigLoader {
                     intOr(root.get("offlineTimeout"), 60),
                     strOr(root.get("agentBinDir"), "./dist"),
                     strOr(root.get("agentScriptPath"), "./deploy/agent-install.sh"),
-                    strOr(root.get("dataDir"), LegacyConfig.DEFAULT_DATA_DIR));
+                    dataDir,
+                    strOr(root.get("reportDir"), LegacyConfig.defaultReportDir(dataDir)));
         }
     }
 

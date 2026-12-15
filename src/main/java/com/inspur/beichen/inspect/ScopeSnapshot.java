@@ -1,5 +1,7 @@
 package com.inspur.beichen.inspect;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -106,6 +108,7 @@ public class ScopeSnapshot {
     }
 
     /** 任一维度受限且清单为空即恒空：调用方应拒绝执行，而不是产出「0 资产 0 差异」的记录。 */
+    @JsonIgnore
     public boolean isEmpty() {
         if (MODE_LIMITED.equals(nodeMode) && (nodes == null || nodes.isEmpty())) {
             return true;

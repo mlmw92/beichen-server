@@ -1,4 +1,7 @@
 listen: ":18080"
+# 运行时数据目录（默认 /var/lib/monitor-server）；报告目录默认取 <dataDir>/reports
+# dataDir: "/var/lib/monitor-server"
+# reportDir: "/var/lib/monitor-server/reports"
 tsdb:
   backend: victoriametrics
   addr: "http://127.0.0.1:8428"

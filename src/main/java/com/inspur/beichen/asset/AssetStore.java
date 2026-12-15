@@ -480,4 +480,190 @@ public class AssetStore {
         out.put("edges", edges);
         return out;
     }
+
+    // ---- 报告聚合查询（与英招 Go 版 asset store 对齐） ----
+
+    public record LabelSelector(String key, String value) {
+    }
+
+    /** 报告取数条件；nodes/labels 三态：null=不限制，空列表=受限且恒空。 */
+    public record ReportFilter(String typeKey, List<String> nodes, List<LabelSelector> labels, long staleBefore) {
+        public ReportFilter(String typeKey, List<String> nodes, List<LabelSelector> labels) {
+            this(typeKey, nodes, labels, 0);
+        }
+    }
+
+    public record ReportStats(int total, int missing, int noOwner, int conflict, int ignored, int changes) {
+    }
+
+    public record LinkGroup(String fromType, String kind, String toType, String source, int count) {
+    }
+
+    public record LinkOverview(int totalLinks, int assetsWithoutLinks, List<LinkGroup> groups) {
+    }
+
+    private record Where(String sql, List<Object> args) {
+    }
+
+    private static Where reportWhere(String alias, String typeKey, List<String> nodes,
+                                     List<LabelSelector> labels, List<String> excludeTypes,
+                                     boolean onlyIgnored) {
+        StringBuilder q = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (typeKey != null && !typeKey.isBlank()) {
+            q.append(" AND ").append(alias).append(".type_key=?");
+            args.add(typeKey.trim());
+        }
+        if (excludeTypes != null && !excludeTypes.isEmpty()) {
+            q.append(" AND ").append(alias).append(".type_key NOT IN (");
+            for (int i = 0; i < excludeTypes.size(); i++) {
+                q.append(i == 0 ? "?" : ",?");
+                args.add(excludeTypes.get(i));
+            }
+            q.append(")");
+        }
+        if (labels != null) {
+            if (labels.isEmpty()) {
+                return new Where(" WHERE 1=0", List.of());
+            }
+            StringBuilder parts = new StringBuilder();
+            for (int i = 0; i < labels.size(); i++) {
+                LabelSelector sel = labels.get(i);
+                if (i > 0) parts.append(" OR ");
+                parts.append("(l.`key`=? AND l.`value`=?)");
+                args.add("label." + (sel.key() == null ? "" : sel.key()));
+                args.add(sel.value() == null ? "" : sel.value());
+            }
+            q.append(" AND EXISTS (SELECT 1 FROM asset_attrs l WHERE l.asset_id=")
+                    .append(alias).append(".id AND (").append(parts).append("))");
+        }
+        if (onlyIgnored) {
+            q.append(" AND EXISTS (SELECT 1 FROM asset_ignored ig WHERE ig.asset_id=")
+                    .append(alias).append(".id)");
+        } else {
+            q.append(" AND NOT EXISTS (SELECT 1 FROM asset_ignored ig WHERE ig.asset_id=")
+                    .append(alias).append(".id)");
+        }
+        if (nodes != null) {
+            if (nodes.isEmpty()) {
+                return new Where(" WHERE 1=0", List.of());
+            }
+            q.append(" AND ").append(alias).append(".node IN (");
+            for (int i = 0; i < nodes.size(); i++) {
+                q.append(i == 0 ? "?" : ",?");
+                args.add(nodes.get(i));
+            }
+            q.append(")");
+        }
+        return new Where(q.toString(), args);
+    }
+
+    private static String scopeCond(String alias, List<String> nodes, List<LabelSelector> labels) {
+        Where w = reportWhere(alias, null, nodes, labels, null, false);
+        String prefix = " WHERE 1=1";
+        if (w.sql().equals(prefix)) {
+            return "";
+        }
+        if (w.sql().equals(" WHERE 1=0")) {
+            return " AND 1=0";
+        }
+        return w.sql().substring(prefix.length());
+    }
+
+    private static List<Object> scopeArgs(List<String> nodes, List<LabelSelector> labels) {
+        Where w = reportWhere("x", null, nodes, labels, null, false);
+        return w.args();
+    }
+
+    private static final String OWNER_MISSING =
+            " AND NOT EXISTS (SELECT 1 FROM asset_attrs o WHERE o.asset_id=a.id AND o.source='manual'"
+                    + " AND o.`key`='owner' AND TRIM(o.`value`) <> '')";
+    private static final String CONFLICT_COND =
+            " AND EXISTS (SELECT 1 FROM asset_attrs m WHERE m.asset_id=a.id AND m.source='manual'"
+                    + " AND EXISTS (SELECT 1 FROM asset_attrs d WHERE d.asset_id=m.asset_id"
+                    + " AND d.`key`=m.`key` AND d.source='discovery'))";
+    private static final String LAST_SEEN =
+            "(SELECT se.last_seen_at FROM asset_seen se WHERE se.asset_id=a.id)";
+
+    private static int countBy(JdbcTemplate jdbc, String sql, List<Object> args) {
+        Integer n = jdbc.queryForObject(sql, Integer.class, args.toArray());
+        return n == null ? 0 : n;
+    }
+
+    /** 台账健康度摘要：总数 / 失联 / 无责任人 / 冲突 / 已忽略 / 窗口内变更。 */
+    public ReportStats reportStats(ReportFilter f, long changesSince) {
+        Where base = reportWhere("a", f.typeKey(), f.nodes(), f.labels(), null, false);
+        List<Object> args = new ArrayList<>(base.args());
+        int total = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + base.sql(), args);
+
+        List<Object> missArgs = new ArrayList<>(base.args());
+        missArgs.add(f.staleBefore());
+        int missing = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + base.sql()
+                + " AND " + LAST_SEEN + " < ?", missArgs);
+
+        int noOwner = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + base.sql() + OWNER_MISSING,
+                new ArrayList<>(base.args()));
+        int conflict = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + base.sql() + CONFLICT_COND,
+                new ArrayList<>(base.args()));
+
+        Where ignoredWhere = reportWhere("a", f.typeKey(), f.nodes(), f.labels(), null, true);
+        int ignored = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + ignoredWhere.sql(),
+                new ArrayList<>(ignoredWhere.args()));
+
+        int changes = 0;
+        if (changesSince > 0) {
+            List<Object> changeArgs = new ArrayList<>(base.args());
+            changeArgs.add(changesSince);
+            changes = countBy(jdbc, "SELECT COUNT(*) FROM asset_changes c JOIN assets a ON a.id=c.asset_id"
+                    + base.sql() + " AND c.at >= ?", changeArgs);
+        }
+        return new ReportStats(total, missing, noOwner, conflict, ignored, changes);
+    }
+
+    /** 按筛选条件统计资产数量（默认不含已忽略，与列表口径一致）。 */
+    public int countAssets(ReportFilter f) {
+        Where w = reportWhere("a", f.typeKey(), f.nodes(), f.labels(), null, false);
+        return countBy(jdbc, "SELECT COUNT(*) FROM assets a" + w.sql(), new ArrayList<>(w.args()));
+    }
+
+    /** 关系总览：边的两端都必须在范围内，并统计无任何范围内关系的资产数。 */
+    public LinkOverview linkOverview(ReportFilter scope) {
+        List<String> nodes = scope == null ? null : scope.nodes();
+        List<LabelSelector> labels = scope == null ? null : scope.labels();
+        String fromCond = scopeCond("f", nodes, labels);
+        String toCond = scopeCond("t", nodes, labels);
+        List<Object> fromArgs = scopeArgs(nodes, labels);
+        List<Object> toArgs = scopeArgs(nodes, labels);
+
+        List<Object> groupArgs = new ArrayList<>(fromArgs);
+        groupArgs.addAll(toArgs);
+        List<LinkGroup> groups = jdbc.query(
+                "SELECT f.type_key, l.kind, t.type_key, l.source, COUNT(*) AS n"
+                        + " FROM asset_links l"
+                        + " JOIN assets f ON f.id=l.from_id"
+                        + " JOIN assets t ON t.id=l.to_id"
+                        + " WHERE 1=1" + fromCond + toCond
+                        + " GROUP BY f.type_key, l.kind, t.type_key, l.source"
+                        + " ORDER BY COUNT(*) DESC, f.type_key, l.kind, t.type_key, l.source",
+                (rs, i) -> new LinkGroup(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getString(4) == null ? "" : rs.getString(4), rs.getInt(5)),
+                groupArgs.toArray());
+        int totalLinks = 0;
+        for (LinkGroup g : groups) {
+            totalLinks += g.count();
+        }
+
+        Where outer = reportWhere("a", null, nodes, labels, List.of("pod", "workload"), false);
+        List<Object> noLinkArgs = new ArrayList<>(outer.args());
+        noLinkArgs.addAll(toArgs);
+        noLinkArgs.addAll(fromArgs);
+        int withoutLinks = countBy(jdbc,
+                "SELECT COUNT(*) FROM assets a" + outer.sql()
+                        + " AND NOT EXISTS (SELECT 1 FROM asset_links l JOIN assets t ON t.id=l.to_id"
+                        + " WHERE l.from_id=a.id" + toCond + ")"
+                        + " AND NOT EXISTS (SELECT 1 FROM asset_links l JOIN assets f ON f.id=l.from_id"
+                        + " WHERE l.to_id=a.id" + fromCond + ")",
+                noLinkArgs);
+        return new LinkOverview(totalLinks, withoutLinks, groups);
+    }
 }

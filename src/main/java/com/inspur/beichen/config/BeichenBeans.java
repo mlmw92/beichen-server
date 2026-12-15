@@ -45,6 +45,15 @@ import com.inspur.beichen.ops.OpsFileStore;
 import com.inspur.beichen.ops.OpsService;
 import com.inspur.beichen.security.DefenseStore;
 import com.inspur.beichen.security.SecurityStore;
+import com.inspur.beichen.asset.AssetStore;
+import com.inspur.beichen.inspect.InspectStore;
+import com.inspur.beichen.report.ReportController;
+import com.inspur.beichen.report.ReportGenerator;
+import com.inspur.beichen.report.ReportMetrics;
+import com.inspur.beichen.report.ReportScheduler;
+import com.inspur.beichen.report.ReportScope;
+import com.inspur.beichen.report.StoreReportAssets;
+import com.inspur.beichen.report.VictoriaReportLogs;
 import com.inspur.beichen.web.BodyLimitFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,7 +90,7 @@ public class BeichenBeans {
         }
         return new LegacyConfig(cfg.listen(), cfg.tsdb(), cfg.database(), auth, agentAuth,
                 cfg.logVictoriaLogs(), cfg.auditKeyFile(), cfg.webDir(), cfg.offlineTimeout(),
-                cfg.agentBinDir(), cfg.agentScriptPath(), cfg.dataDir());
+                cfg.agentBinDir(), cfg.agentScriptPath(), cfg.dataDir(), cfg.reportDir());
     }
 
     private static boolean isBlank(String value) {
@@ -318,6 +327,36 @@ public class BeichenBeans {
     @Bean
     public VictoriaLogsClient victoriaLogsClient(LegacyConfig cfg) {
         return new VictoriaLogsClient(cfg.logVictoriaLogs());
+    }
+
+    /** 巡检报告生成器：报告目录默认取 {@code <dataDir>/reports}，可通过 reportDir 覆盖。 */
+    @Bean
+    public ReportGenerator reportGenerator(NodeRegistry nodes, VmQueryClient vm, SecurityStore securityStore,
+                                           AssetStore assets, InspectStore inspect, VictoriaLogsClient logs,
+                                           LegacyConfig cfg) {
+        String dir = cfg.reportDir() == null || cfg.reportDir().isBlank()
+                ? LegacyConfig.defaultReportDir(cfg.dataDir()) : cfg.reportDir();
+        ReportGenerator generator = new ReportGenerator(nodes, new ReportMetrics.VmReportMetrics(vm),
+                securityStore, java.nio.file.Path.of(dir));
+        generator.setAssets(new StoreReportAssets(assets, inspect));
+        generator.setLogs(new VictoriaReportLogs(logs));
+        return generator;
+    }
+
+    /** 报告周期化调度：定时路径按保存者/触发者回查身份折算范围（fail-closed）。 */
+    @Bean
+    public ReportScheduler reportScheduler(ReportGenerator generator, ConfigDocumentStore documents,
+                                           AuthService auth, ObjectProvider<AuthStore> users,
+                                           NodeRegistry nodes) {
+        return new ReportScheduler(generator, documents,
+                username -> ReportScope.resolveUser(username, auth, users.getIfAvailable(), nodes),
+                System::currentTimeMillis);
+    }
+
+    @Bean
+    public ReportController reportController(ReportGenerator generator, ReportScheduler scheduler,
+                                             NodeRegistry nodes) {
+        return new ReportController(generator, scheduler, nodes);
     }
 
     /**

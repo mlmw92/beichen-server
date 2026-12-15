@@ -62,6 +62,24 @@ class LegacyConfigLoaderTest {
         LegacyConfig cfg = new LegacyConfigLoader().load(file);
 
         assertEquals("/srv/beichen", cfg.dataDir());
+        assertEquals(java.nio.file.Path.of("/srv/beichen", "reports").toString(), cfg.reportDir());
+    }
+
+    @Test
+    void loadsReportDir() throws Exception {
+        Path file = tmp.resolve("server.yaml");
+        Files.writeString(file, """
+                tsdb:
+                  addr: "http://127.0.0.1:8428"
+                database:
+                  dsn: "user:pass@tcp(127.0.0.1:3306)/yingzhao"
+                dataDir: "/srv/beichen"
+                reportDir: "/srv/reports"
+                """);
+
+        LegacyConfig cfg = new LegacyConfigLoader().load(file);
+
+        assertEquals("/srv/reports", cfg.reportDir());
     }
 
     @Test

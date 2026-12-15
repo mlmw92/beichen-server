@@ -250,6 +250,121 @@ public class InspectStore {
                 rs.getLong("at"), rs.getLong("baseline_asset_id")), runId, n);
     }
 
+    /** 报告侧按节点可见的差异项结果：visible=false 表示该记录对当前范围不可见。 */
+    public record FindingsResult(List<InspectFinding> findings, boolean visible) {
+    }
+
+    private static String memberNodeExpr(String assetAlias) {
+        return "COALESCE(" + assetAlias + ".node, m.node_at_run)";
+    }
+
+    /**
+     * 报告所需的巡检记录列表：按可见成员节点过滤，并只对可见成员重新聚合计数与差异项。
+     * {@code nodes == null} 表示不按节点过滤（与 runs 相同口径）；空列表返回空。
+     */
+    public List<InspectRun> runsInNodes(int limit, List<String> nodes) {
+        if (nodes == null) {
+            return runs(limit, null);
+        }
+        if (nodes.isEmpty()) {
+            return List.of();
+        }
+        int n = limit <= 0 ? DEFAULT_RUN_LIMIT : Math.min(limit, 500);
+        String in = placeholders(nodes.size());
+        List<Object> runArgs = new ArrayList<>(nodes);
+        runArgs.add(n);
+        List<InspectRun> heads = jdbc.query(
+                "SELECT r.id, r.actor, r.started_at, r.truncated"
+                        + " FROM inspect_runs r"
+                        + " WHERE EXISTS (SELECT 1 FROM inspect_run_members m"
+                        + " LEFT JOIN assets a ON a.id=m.asset_id"
+                        + " WHERE m.run_id=r.id AND COALESCE(a.node, m.node_at_run) IN (" + in + "))"
+                        + " ORDER BY r.started_at DESC, r.id DESC LIMIT ?",
+                (rs, i) -> new InspectRun(rs.getLong("id"), "scope:mine",
+                        rs.getString("actor"), rs.getLong("started_at"), 0, 0, 0,
+                        rs.getInt("truncated") != 0), runArgs.toArray());
+        List<InspectRun> out = new ArrayList<>(heads.size());
+        for (InspectRun head : heads) {
+            List<Object> memberArgs = new ArrayList<>();
+            memberArgs.add(head.id());
+            memberArgs.addAll(nodes);
+            int[] agg = jdbc.query(
+                    "SELECT COUNT(*), COALESCE(SUM(m.baselined), 0)"
+                            + " FROM inspect_run_members m LEFT JOIN assets a ON a.id=m.asset_id"
+                            + " WHERE m.run_id=? AND " + memberNodeExpr("a") + " IN (" + in + ")",
+                    rs -> rs.next() ? new int[]{rs.getInt(1), rs.getInt(2)} : new int[]{0, 0},
+                    memberArgs.toArray());
+            int assets = agg.length > 0 ? agg[0] : 0;
+            int baselined = agg.length > 1 ? agg[1] : 0;
+            List<Object> findArgs = new ArrayList<>();
+            findArgs.add(head.id());
+            findArgs.addAll(nodes);
+            findArgs.addAll(nodes);
+            Integer findings = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM inspect_findings f"
+                            + " JOIN inspect_run_members m ON m.run_id=f.run_id AND m.asset_id=f.asset_id"
+                            + " LEFT JOIN assets a ON a.id=m.asset_id"
+                            + " WHERE f.run_id=? AND " + memberNodeExpr("a") + " IN (" + in + ")"
+                            + " AND (f.kind<>'deviation' OR EXISTS ("
+                            + " SELECT 1 FROM assets ba WHERE ba.id=f.baseline_asset_id AND ba.node IN (" + in + ")))",
+                    Integer.class, findArgs.toArray());
+            out.add(new InspectRun(head.id(), "scope:mine", head.actor(), head.startedAt(),
+                    assets, baselined, findings == null ? 0 : findings, head.truncated()));
+        }
+        return out;
+    }
+
+    /**
+     * 按节点可见范围查询某次巡检的差异项；{@code nodes == null} 不限制范围（仅要求记录存在）。
+     */
+    public FindingsResult findingsInNodes(long runId, int limit, List<String> nodes) {
+        if (nodes == null) {
+            if (!runExists(runId, null)) {
+                return new FindingsResult(List.of(), false);
+            }
+            return new FindingsResult(findings(runId, limit), true);
+        }
+        if (nodes.isEmpty()) {
+            return new FindingsResult(List.of(), false);
+        }
+        String in = placeholders(nodes.size());
+        List<Object> visArgs = new ArrayList<>();
+        visArgs.add(runId);
+        visArgs.addAll(nodes);
+        Integer visible = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM inspect_run_members m LEFT JOIN assets a ON a.id=m.asset_id"
+                        + " WHERE m.run_id=? AND " + memberNodeExpr("a") + " IN (" + in + ")",
+                Integer.class, visArgs.toArray());
+        if (visible == null || visible == 0) {
+            return new FindingsResult(List.of(), false);
+        }
+        int n = limit <= 0 ? DEFAULT_FINDING_LIMIT : Math.min(limit, 2000);
+        List<Object> args = new ArrayList<>();
+        args.add(runId);
+        args.addAll(nodes);
+        args.addAll(nodes);
+        args.add(n);
+        List<InspectFinding> out = jdbc.query(
+                "SELECT f.id, f.run_id, f.asset_id, f.asset_type, f.asset_key, f.asset_name, f.node,"
+                        + " f.field, f.kind, f.level, f.expected, f.actual, f.at, f.baseline_asset_id"
+                        + " FROM inspect_findings f"
+                        + " JOIN inspect_run_members m ON m.run_id=f.run_id AND m.asset_id=f.asset_id"
+                        + " LEFT JOIN assets a ON a.id=m.asset_id"
+                        + " WHERE f.run_id=? AND COALESCE(a.node, m.node_at_run) IN (" + in + ")"
+                        + " AND (f.kind<>'deviation' OR EXISTS ("
+                        + " SELECT 1 FROM assets ba WHERE ba.id=f.baseline_asset_id AND ba.node IN (" + in + ")))"
+                        + " ORDER BY CASE f.level WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,"
+                        + " f.asset_type, f.asset_key, f.field"
+                        + " LIMIT ?",
+                (rs, i) -> new InspectFinding(
+                        rs.getLong("id"), rs.getLong("run_id"), rs.getLong("asset_id"),
+                        rs.getString("asset_type"), rs.getString("asset_key"), rs.getString("asset_name"),
+                        rs.getString("node"), rs.getString("field"), rs.getString("kind"),
+                        rs.getString("level"), rs.getString("expected"), rs.getString("actual"),
+                        rs.getLong("at"), rs.getLong("baseline_asset_id")), args.toArray());
+        return new FindingsResult(out, true);
+    }
+
     /** 同一事务写入快照头与字段，返回快照主键。 */
     public long recordSnapshot(long assetId, long takenAt, Map<String, String> fields) {
         return jdbc.execute((ConnectionCallback<Long>) con -> {
