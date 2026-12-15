@@ -113,6 +113,43 @@ public class AlertEvaluator {
         this.vm = vm;
         this.events = events;
         this.clock = clock;
+        restoreActiveState();
+    }
+
+    /**
+     * 从持久化告警事件恢复进程重启前的 firing 状态：统一 firing 索引保留抑制关系，
+     * 普通规则回填 states 的持续计时（以原 startsAt 为准），避免重启后重复通知。
+     * 拨测/证书事件由 {@link DialAlertBridge} 恢复各自状态，这里只进入统一 firing 索引。
+     */
+    private void restoreActiveState() {
+        if (events == null) {
+            return;
+        }
+        List<AlertEvent> active;
+        try {
+            active = events.active();
+        } catch (RuntimeException e) {
+            LOG.warn("恢复活跃告警状态失败", e);
+            return;
+        }
+        for (AlertEvent ev : active) {
+            if (ev == null) {
+                continue;
+            }
+            String key = firingKey(ev);
+            FiringEntry entry = new FiringEntry(ev);
+            entry.suppressed = ev.isSuppressed();
+            firing.put(key, entry);
+            String ruleId = ev.ruleId() == null ? "" : ev.ruleId();
+            if (ruleId.startsWith("dialtest-") || ruleId.startsWith("dialcert-")) {
+                continue;
+            }
+            State st = new State();
+            st.aboveSince = ev.startsAt();
+            st.firing = true;
+            st.firedAt = ev.startsAt();
+            states.put(key, st);
+        }
     }
 
     /** 注入安全事件队列；未注入时安全事件规则不参与评估。 */

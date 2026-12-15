@@ -276,9 +276,9 @@ public class BeichenBeans {
      */
     @Bean
     public DialScheduler dialScheduler(DialTaskStore store, RemoteWriteClient writer,
-                                       AlertEvaluator evaluator) {
+                                       AlertEvaluator evaluator, AlertEventStore events) {
         DialScheduler scheduler = new DialScheduler(store, new DialExecutor()::run, writer::write);
-        scheduler.setSink(new DialAlertBridge(evaluator, System::currentTimeMillis));
+        scheduler.setSink(new DialAlertBridge(evaluator, System::currentTimeMillis, events));
         return scheduler;
     }
 

@@ -30,9 +30,11 @@ class DialAlertBridgeTest {
 
     private final AtomicLong clock = new AtomicLong(1_700_000_000_000L);
     private final List<AlertEvent> added = new ArrayList<>();
+    private final List<AlertEvent> active = new ArrayList<>();
     private final List<AlertEvent> notified = new ArrayList<>();
     private AlertEvaluator evaluator;
     private DialAlertBridge bridge;
+    private AlertEventStore store;
 
     @BeforeEach
     void setUp() {
@@ -63,12 +65,17 @@ class DialAlertBridgeTest {
             public void flushHeartbeats(List<Heartbeat> states) {
             }
         });
-        AlertEventStore store = new AlertEventStore(
+        store = new AlertEventStore(
                 new RemoteWriteClient("http://localhost:1", "/write", 1),
                 new VmQueryClient("http://localhost:1", "/query", "/query_range", 1)) {
             @Override
             public void add(AlertEvent event) {
                 added.add(event);
+            }
+
+            @Override
+            public List<AlertEvent> active() {
+                return active;
             }
         };
         evaluator = new AlertEvaluator(rules, nodes,
@@ -254,5 +261,37 @@ class DialAlertBridgeTest {
 
         assertTrue(added.isEmpty());
         assertTrue(notified.isEmpty());
+    }
+
+    @Test
+    void restoresActiveDialAndCertStateAfterRestart() {
+        long now = clock.get();
+        active.addAll(List.of(
+                AlertEvent.builder().ruleId("dialtest-dt-1").ruleName("拨测 - 官网")
+                        .node("example.com").metric("dial_test_up").operator("==")
+                        .threshold(1).severity("critical").state(AlertEvent.STATE_FIRING)
+                        .value(0).startsAt(now - 60_000).message("拨测失败：官网").build(),
+                AlertEvent.builder().ruleId("dialcert-dt-3").ruleName("证书过期 - 官网")
+                        .node("example.com").metric("dial_test_cert_expiry").operator("<=")
+                        .threshold(30).severity("warning").state(AlertEvent.STATE_FIRING)
+                        .value(20).startsAt(now - 60_000).message("SSL 证书即将过期").build()));
+        DialAlertBridge restarted = new DialAlertBridge(evaluator, clock::get, store);
+
+        DialTask t1 = task("dt-1", "http", "critical", List.of("email"));
+        restarted.emitDialAlert(t1, DialResult.down("dt-1", 1, "refused"), false);
+        assertTrue(added.isEmpty(), "重启后已有拨测故障不重复触发");
+        clock.addAndGet(5_000);
+        restarted.emitDialAlert(t1, DialResult.up("dt-1", 3.0), true);
+        assertEquals(1, added.size());
+        assertEquals(AlertEvent.STATE_RESOLVED, added.get(0).state());
+        assertEquals("dialtest-dt-1", added.get(0).ruleId());
+
+        DialTask t3 = task("dt-3", "https", "warning", List.of("email"));
+        long notAfter = Instant.parse("2026-01-15T00:00:00Z").toEpochMilli();
+        restarted.emitCertAlert(t3, new DialResult("dt-3", true, 1, 20.0, notAfter, 200, ""));
+        assertEquals(1, added.size(), "重启后同级别证书预警不重复触发");
+        clock.addAndGet(24L * 3600 * 1000);
+        restarted.emitCertAlert(t3, new DialResult("dt-3", true, 1, 18.0, notAfter, 200, ""));
+        assertEquals(2, added.size(), "满 24h 后重复提醒");
     }
 }

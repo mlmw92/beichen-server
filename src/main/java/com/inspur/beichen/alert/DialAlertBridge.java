@@ -30,6 +30,7 @@ public class DialAlertBridge implements DialAlertSink {
 
     private final AlertEvaluator evaluator;
     private final LongSupplier clock;
+    private final AlertEventStore events;
     private final Object lock = new Object();
     /** 活跃拨测故障事件，键 {@code dialtest:<taskId>}。 */
     private final Map<String, AlertEvent> dialFiring = new LinkedHashMap<>();
@@ -37,8 +38,49 @@ public class DialAlertBridge implements DialAlertSink {
     private final Map<String, CertState> certActive = new LinkedHashMap<>();
 
     public DialAlertBridge(AlertEvaluator evaluator, LongSupplier clock) {
+        this(evaluator, clock, null);
+    }
+
+    public DialAlertBridge(AlertEvaluator evaluator, LongSupplier clock, AlertEventStore events) {
         this.evaluator = evaluator;
         this.clock = clock == null ? System::currentTimeMillis : clock;
+        this.events = events;
+        restoreActiveState();
+    }
+
+    /**
+     * 从持久化告警事件恢复重启前的拨测故障与证书预警状态，
+     * 避免重启后同一故障/预警重复触发。
+     */
+    private void restoreActiveState() {
+        if (events == null) {
+            return;
+        }
+        List<AlertEvent> active;
+        try {
+            active = events.active();
+        } catch (RuntimeException e) {
+            return;
+        }
+        long now = clock.getAsLong();
+        synchronized (lock) {
+            for (AlertEvent ev : active) {
+                if (ev == null || ev.ruleId() == null) {
+                    continue;
+                }
+                if (ev.ruleId().startsWith("dialtest-")) {
+                    String taskId = ev.ruleId().substring("dialtest-".length());
+                    if (!taskId.isEmpty()) {
+                        dialFiring.put("dialtest:" + taskId, ev);
+                    }
+                } else if (ev.ruleId().startsWith("dialcert-")) {
+                    String taskId = ev.ruleId().substring("dialcert-".length());
+                    if (!taskId.isEmpty()) {
+                        certActive.put("cert:" + taskId, new CertState(ev.severity(), now));
+                    }
+                }
+            }
+        }
     }
 
     @Override

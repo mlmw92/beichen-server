@@ -788,9 +788,66 @@ class AlertEvaluatorTest {
         assertEquals("resolved", batches.get(0).get(0).state());
     }
 
+    @Test
+    void restoresActiveFiringStateWithoutDuplicateOnRestart() {
+        AlertRule rule = createRule(AlertRule.builder());
+        long startedAt = clock.get() - 10 * 60_000;
+        events.active.add(AlertEvent.builder().ruleId(rule.id()).ruleName(rule.name())
+                .node("n1").instance("").metric("cpu_usage").operator(">").threshold(90)
+                .severity("warning").state(AlertEvent.STATE_FIRING).value(95)
+                .startsAt(startedAt).message("CPU 高").build());
+
+        AlertEvaluator restarted = new AlertEvaluator(rules, nodes, vm, events, clock::get);
+        sample("cpu_usage", 95);
+        assertEquals(0, restarted.evaluateOnce(), "重启后不应重复触发 firing 事件");
+        assertTrue(events.added.isEmpty());
+
+        sample("cpu_usage", 80);
+        clock.addAndGet(60_000);
+        assertEquals(1, restarted.evaluateOnce(), "条件消失后应正常恢复");
+        AlertEvent resolved = events.added.get(0);
+        assertEquals(AlertEvent.STATE_RESOLVED, resolved.state());
+        assertEquals(clock.get(), resolved.endsAt());
+    }
+
+    @Test
+    void restoresFiringIndexForInhibitionAfterRestart() {
+        InhibitStore inhibit = new InhibitStore(new com.inspur.beichen.configdoc.ConfigDocumentStore(
+                com.inspur.beichen.TestDb.newJdbc()));
+        inhibit.save(List.of(new InhibitRule(
+                new MatchSet(Map.of("name", "CPU 高"), Map.of()),
+                new MatchSet(Map.of("name", "磁盘高"), Map.of()),
+                List.of("host"))));
+        events.active.add(AlertEvent.builder().ruleId("r-src").ruleName("CPU 高")
+                .node("n1").instance("").metric("cpu_usage").operator(">").threshold(90)
+                .severity("critical").state(AlertEvent.STATE_FIRING).value(95)
+                .startsAt(clock.get() - 60_000).message("CPU 高").build());
+
+        AlertEvaluator restarted = new AlertEvaluator(rules, nodes, vm, events, clock::get);
+        restarted.setInhibitStore(inhibit);
+        rules.create(AlertRule.builder().id("r-src").name("CPU 高").metric("cpu_usage")
+                .operator(">").threshold(90).forDuration("0s").severity("critical")
+                .scope("all").enabled(true).notify(List.of("webhook")).build());
+        rules.create(AlertRule.builder().id("r-tgt").name("磁盘高").metric("disk_usage")
+                .operator(">").threshold(90).forDuration("0s").severity("warning")
+                .scope("all").enabled(true).notify(List.of("webhook")).build());
+        sample("cpu_usage", 95);
+        sample("disk_usage", 95);
+        List<AlertEvent> notified = new ArrayList<>();
+        restarted.setEventListener(notified::add);
+
+        restarted.evaluateOnce();
+
+        AlertEvent target = events.added.get(0);
+        assertTrue(target.isSuppressed(), "重启恢复的源告警仍应抑制目标告警");
+        assertEquals("CPU 高", target.suppressedBy());
+        assertTrue(notified.isEmpty());
+    }
+
     /** 只记录事件，不写时序库。 */
     static class RecordingStore extends AlertEventStore {
         final List<AlertEvent> added = new ArrayList<>();
+        final List<AlertEvent> active = new ArrayList<>();
 
         RecordingStore() {
             super(new RemoteWriteClient("http://localhost:1", "/write", 1),
@@ -800,6 +857,11 @@ class AlertEvaluatorTest {
         @Override
         public void add(AlertEvent event) {
             added.add(event);
+        }
+
+        @Override
+        public List<AlertEvent> active() {
+            return active;
         }
     }
 
