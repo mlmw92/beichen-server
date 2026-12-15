@@ -101,7 +101,16 @@ public record LegacyConfig(
         }
     }
 
-    /** 系统升级模块配置，与英招 server.yaml 的 {@code upgrade} 段对应。 */
+    /**
+     * 系统升级模块配置，与英招 server.yaml 的 {@code upgrade} 段对应。
+     *
+     * @param enabled    是否启用升级功能（默认 true）
+     * @param dir        升级工作目录（默认 {@code <dataDir>/upgrades}）
+     * @param binDir     server 二进制目录（默认 /usr/local/bin）
+     * @param backupKeep 保留的备份份数（默认 3）
+     * @param useSystemd 是否允许通过 systemctl 重启（默认 true）
+     * @param service    systemd 服务名（默认 monitor-server.service）
+     */
     public record Upgrade(boolean enabled, String dir, String binDir, int backupKeep,
                           boolean useSystemd, String service) {
     }

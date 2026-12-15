@@ -381,12 +381,14 @@ public class BeichenBeans {
         String dir = isBlank(uc.dir()) ? LegacyConfig.defaultUpgradeDir(cfg.dataDir()) : uc.dir();
         String binDir = isBlank(uc.binDir()) ? "/usr/local/bin" : uc.binDir();
         String service = isBlank(uc.service()) ? "monitor-server.service" : uc.service();
+        // 未显式配置的目录回退到与 Go 版一致的默认值；serverConfigPath 固定为当前加载的配置文件
         return new UpgradeManager(new UpgradeManager.Config(
                 Path.of(dir), Path.of(binDir), Path.of(webDir), Path.of(agentBin), Path.of(script),
                 uc.backupKeep(), uc.useSystemd(), service, AgentUpgradeService.VERSION,
                 Path.of(configPath), List.of()));
     }
 
+    /** 系统升级接口控制器：装配升级管理器与审批门禁（apply/rollback-to 走双人复核）。 */
     @Bean
     public UpgradeController upgradeController(UpgradeManager upgradeManager, ApprovalGate approvalGate) {
         return new UpgradeController(upgradeManager, approvalGate);

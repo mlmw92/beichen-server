@@ -90,12 +90,14 @@ public class OpsFileController {
         return ResponseEntity.ok(body);
     }
 
+    /** multipart 超过 Spring 全局上限（当前 500MB）时返回 400；256KiB 业务上限由 OpsFileStore 校验。 */
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<?> tooLarge(MaxUploadSizeExceededException e) {
         return ResponseEntity.badRequest().body(Map.of("error",
                 "解析上传内容失败：文件超过服务端上传大小上限"));
     }
 
+    /** multipart 请求格式异常时返回 400，并保留底层原因。 */
     @ExceptionHandler(MultipartException.class)
     public ResponseEntity<?> badMultipart(MultipartException e) {
         return ResponseEntity.badRequest().body(Map.of("error",

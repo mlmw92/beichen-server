@@ -107,6 +107,7 @@ public final class LegacyConfigLoader {
         return value instanceof Boolean b && b;
     }
 
+    /** 读取布尔配置；未配置或类型不是 Boolean 时返回 fallback（用于默认启用的开关）。 */
     private static boolean boolOr(Object value, boolean fallback) {
         return value instanceof Boolean b ? b : fallback;
     }

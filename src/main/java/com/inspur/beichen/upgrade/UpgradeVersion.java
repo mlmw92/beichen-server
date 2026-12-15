@@ -3,12 +3,18 @@ package com.inspur.beichen.upgrade;
 /** SemVer 校验与比较，语义与英招 Go 版 upgrade/version.go 一致。 */
 final class UpgradeVersion {
 
+    /** 解析后的版本号：主/次/修订号与预发布段（不含 build 元数据）。 */
     record SemanticVersion(int major, int minor, int patch, String pre) {
     }
 
     private UpgradeVersion() {
     }
 
+    /**
+     * 解析 SemVer 版本号：允许可选 v 前缀与 +build 后缀，预发布段只接受字母、数字、连字符和点。
+     *
+     * @throws UpgradeException 格式非法时抛出可直接展示的错误
+     */
     static SemanticVersion parseSemanticVersion(String raw) {
         String v = raw == null ? "" : raw.trim();
         if (v.startsWith("v")) {
@@ -17,6 +23,7 @@ final class UpgradeVersion {
         if (v.isEmpty()) {
             throw new UpgradeException("版本号不能为空");
         }
+        // build 元数据不参与比较，直接截断
         int plus = v.indexOf('+');
         if (plus >= 0) {
             v = v.substring(0, plus);
@@ -64,6 +71,12 @@ final class UpgradeVersion {
         return new SemanticVersion(vals[0], vals[1], vals[2], pre);
     }
 
+    /**
+     * 比较两个版本：依次比较 major/minor/patch，预发布版本低于同号正式版，
+     * 两个预发布版本按字符串字典序比较（与 Go 版一致）。
+     *
+     * @return 负数表示 a &lt; b，0 表示相等，正数表示 a &gt; b
+     */
     static int compareSemanticVersion(SemanticVersion a, SemanticVersion b) {
         if (a.major != b.major) {
             return a.major < b.major ? -1 : 1;
@@ -77,6 +90,7 @@ final class UpgradeVersion {
         if (a.pre.equals(b.pre)) {
             return 0;
         }
+        // 同核心版本下：正式版高于预发布版
         if (a.pre.isEmpty()) {
             return 1;
         }
@@ -86,7 +100,12 @@ final class UpgradeVersion {
         return a.pre.compareTo(b.pre);
     }
 
-    /** 校验普通升级目标版本与最低兼容版本；dev/空当前版本只校验目标格式。 */
+    /**
+     * 校验普通升级目标版本与最低兼容版本；dev/空当前版本只校验目标格式。
+     *
+     * <p>校验顺序：目标格式合法 → 当前版本合法 → 当前版本不低于 previous_version_min
+     * → 目标版本严格高于当前版本（降级需走回退接口）。</p>
+     */
     static void validateVersionForUpload(String current, String target, String previousMin) {
         SemanticVersion t = parseSemanticVersion(target);
         if (current == null || current.isEmpty() || "dev".equals(current)) {

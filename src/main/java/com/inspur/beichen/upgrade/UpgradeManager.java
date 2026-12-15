@@ -40,12 +40,27 @@ import java.util.zip.GZIPInputStream;
  * <p>行为对齐英招 Go 版 internal/server/upgrade：升级包为 tar.gz，根目录含 manifest.json；
  * 应用时备份当前 server/web/agent/配置文件，按组件声明替换，失败回滚 server/web，
  * 成功后重启服务并记录历史；归档包按版本保留，可显式删除或用于回退。</p>
+ *
+ * <p>工作目录布局（{@code upgrade.dir} 下）：</p>
+ * <ul>
+ *   <li>{@code incoming/}：上传过程中的临时 tar.gz；</li>
+ *   <li>{@code unpacked/<taskId>/}：当前待应用任务的解压内容，启动时清空残留；</li>
+ *   <li>{@code backups/<yyyyMMdd-HHmmss>/}：每次应用前的 server/web/agent/配置备份，按 backupKeep 裁剪；</li>
+ *   <li>{@code archive/<sanitized-version>.tar.gz}：按版本归档的原始升级包，供回退使用；</li>
+ *   <li>{@code history.json}、{@code archive.json}：历史与归档索引，原子写入。</li>
+ * </ul>
+ *
+ * <p>线程安全：{@link #lock} 保护 current/history/archive 与 applying 标志；
+ * 文件替换等耗时操作在锁外执行，通过 {@link #applying} 保证同一时刻只有一场升级或回退。</p>
  */
 public class UpgradeManager {
 
     private static final Logger LOG = LoggerFactory.getLogger(UpgradeManager.class);
+    /** 生成任务 ID、归档 ID 与临时目录随机后缀。 */
     private static final SecureRandom RANDOM = new SecureRandom();
+    /** 备份目录与配置备份文件名使用的时间格式。 */
     private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+    /** 未配置 systemd 服务名时的默认值。 */
     private static final String DEFAULT_SERVICE = "monitor-server.service";
 
     /** 重启动作可注入，便于单元测试与冒烟验证。 */
@@ -54,7 +69,21 @@ public class UpgradeManager {
         void restart() throws Exception;
     }
 
-    /** 升级模块配置；字段语义与 Go 版 upgrade.Config 对应。 */
+    /**
+     * 升级模块配置；字段语义与 Go 版 upgrade.Config 对应。
+     *
+     * @param dir               升级工作目录（incoming/unpacked/backups/archive 与索引文件）
+     * @param binDir            server 二进制目录，应用时替换其下的 monitor-server
+     * @param webDir            前端静态资源目录，web 组件按目录整体同步替换
+     * @param agentBinDir       Agent CDN 根目录，agent 写入 {@code <agentBinDir>/agent/linux/<arch>/agent}
+     * @param agentScriptPath   Agent 安装脚本目标路径
+     * @param backupKeep        保留的备份目录份数（&lt;=0 时按 3 处理）
+     * @param useSystemd        是否允许通过 systemctl 重启服务
+     * @param service           systemd 服务名
+     * @param currentVersion    当前运行版本，用于上传/应用时的版本比较
+     * @param serverConfigPath  升级前需要备份的 server.yaml 路径
+     * @param extraConfigPaths  额外需要备份的配置文件路径
+     */
     public record Config(
             Path dir,
             Path binDir,
@@ -69,24 +98,40 @@ public class UpgradeManager {
             List<Path> extraConfigPaths) {
     }
 
+    /** 是否启用升级功能；disabled 实例为 false。 */
     private final boolean enabled;
+    /** 规范化后的配置；disabled 实例为 null。 */
     private final Config cfg;
+    /** 上传临时包目录 {@code <dir>/incoming}。 */
     private final Path incomingDir;
+    /** 解压工作目录 {@code <dir>/unpacked}。 */
     private final Path unpackedDir;
+    /** 应用前备份目录 {@code <dir>/backups}。 */
     private final Path backupsDir;
+    /** 归档包目录 {@code <dir>/archive}。 */
     private final Path archiveDir;
+    /** 升级历史索引文件 {@code history.json}。 */
     private final Path histPath;
+    /** 归档索引文件 {@code archive.json}。 */
     private final Path archivePath;
+    /** manifest 与索引 JSON 编解码；忽略未知字段以兼容前后版本。 */
     private final ObjectMapper mapper = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    /** 保护 current/history/archive/applying 的锁；文件 I/O 不在此锁内执行。 */
     private final Object lock = new Object();
 
+    /** 当前待应用或最近一次应用的任务；同一时刻只保留一个。 */
     private UpgradeTask current;
+    /** 升级历史记录，持久化到 history.json。 */
     private List<UpgradeHistoryEntry> history = new ArrayList<>();
+    /** 归档索引记录，持久化到 archive.json。 */
     private List<UpgradeArchiveEntry> archive = new ArrayList<>();
+    /** 是否有升级/回退正在执行，防止并发替换组件。 */
     private boolean applying;
+    /** 可注入的重启实现；为空时按 systemd 配置执行。 */
     private Restarter restarter;
 
+    /** 构造禁用实例：不创建任何目录，所有写操作抛「升级功能未启用」。 */
     private UpgradeManager() {
         this.enabled = false;
         this.cfg = null;
@@ -103,6 +148,12 @@ public class UpgradeManager {
         return new UpgradeManager();
     }
 
+    /**
+     * 按配置初始化升级管理器：校验关键目录、填充默认值、创建工作目录并加载索引。
+     *
+     * <p>启动时清空 unpacked 残留：上次进程退出后待应用任务的解压目录已无对应内存状态，
+     * 保留只会占用磁盘。历史/归档索引解析失败仅告警并忽略，不阻断服务启动。</p>
+     */
     public UpgradeManager(Config cfg) {
         if (cfg == null) {
             throw new UpgradeException("upgrade: 配置不能为空");
@@ -110,6 +161,7 @@ public class UpgradeManager {
         if (blank(cfg.dir()) || blank(cfg.binDir()) || blank(cfg.webDir()) || blank(cfg.agentBinDir())) {
             throw new UpgradeException("upgrade: 关键目录不能为空");
         }
+        // 归一化默认值：备份保留数非法时回退 3，服务名留空时用 monitor-server.service
         int keep = cfg.backupKeep() <= 0 ? 3 : cfg.backupKeep();
         String service = cfg.service() == null || cfg.service().isBlank()
                 ? DEFAULT_SERVICE : cfg.service();
@@ -138,20 +190,24 @@ public class UpgradeManager {
         loadArchive();
     }
 
+    /** 判断路径为空或仅含空白。 */
     private static boolean blank(Path p) {
         return p == null || p.toString().isBlank();
     }
 
+    /** 升级功能是否启用。 */
     public boolean isEnabled() {
         return enabled;
     }
 
+    /** 写操作入口统一检查启用状态。 */
     private void ensureEnabled() {
         if (!enabled) {
             throw new UpgradeException("升级功能未启用");
         }
     }
 
+    /** 替换默认 systemd 重启实现；传入 null 可恢复默认行为。 */
     public void setRestarter(Restarter restarter) {
         this.restarter = restarter;
     }
@@ -169,6 +225,7 @@ public class UpgradeManager {
 
     // ---- 上传 ----
 
+    /** 上传升级包（内存字节形式），便于测试直接构造 tar.gz。 */
     public UpgradeTask upload(byte[] data) {
         if (data == null) {
             throw new UpgradeException("未找到文件字段 'file'");
@@ -179,12 +236,18 @@ public class UpgradeManager {
     /**
      * 解析上传的升级 tar.gz，解压并读取 manifest，返回 Task。
      * 同一时刻只保留一个待应用任务；上传新包会清理上一个待应用的 unpacked 目录。
+     *
+     * <p>流程：先把上传流落到 incoming 临时文件 → 解压到 unpacked/&lt;id&gt;（失败即清理）→
+     * 读取并校验 manifest 与组件路径/摘要 → 构造任务与展示元数据 → 尽力归档原始包 →
+     * 加锁替换 current 并删除上一个 pending 任务的解包目录。任何失败都会清理本次临时产物，
+     * 不会影响已经存在的 current。</p>
      */
     public UpgradeTask upload(InputStream in) {
         ensureEnabled();
         if (in == null) {
             throw new UpgradeException("未找到文件字段 'file'");
         }
+        // 生成唯一任务 ID，并把上传流保存为 incoming 临时包，后续解压与归档都基于该文件
         String id = nextId();
         Path incoming = incomingDir.resolve(id + ".tar.gz");
         try {
@@ -197,6 +260,7 @@ public class UpgradeManager {
             throw new UpgradeException("读取上传内容失败: " + e.getMessage(), e);
         }
 
+        // 解压到独立目录，避免半成品覆盖旧任务；解压自带 zip-slip 校验
         Path unpackDir = unpackedDir.resolve(id);
         try {
             Files.createDirectories(unpackDir);
@@ -225,6 +289,7 @@ public class UpgradeManager {
             if (mf == null) {
                 mf = new UpgradeManifest();
             }
+            // 与 Go 版一致：缺 version 时按 unknown 记录，再交给版本校验拦截
             if (mf.version == null || mf.version.isEmpty()) {
                 mf.version = "unknown";
             }
@@ -233,6 +298,7 @@ public class UpgradeManager {
             }
             UpgradeVersion.validateVersionForUpload(cfg.currentVersion(), mf.version, mf.previousVersionMin);
 
+            // 校验每个组件路径不越界、包内确实存在；单文件组件重新计算 sha256 覆盖 manifest 声明
             for (UpgradeComponent c : mf.components) {
                 if (c == null) {
                     throw new UpgradeException("manifest component.source 不能为空");
@@ -252,6 +318,7 @@ public class UpgradeManager {
                 }
             }
 
+            // 组装返回给前端的任务快照
             UpgradeTask task = new UpgradeTask();
             task.id = id;
             task.version = mf.version;
@@ -262,6 +329,7 @@ public class UpgradeManager {
             for (UpgradeComponent c : mf.components) {
                 task.components.add(c.copy());
             }
+            // 填充展示字段：仅当前架构的 server 计入 serverArch/serverSize，agent 记录所有架构
             String arch = currentArch();
             for (UpgradeComponent c : task.components) {
                 String name = c.name == null ? "" : c.name;
@@ -293,6 +361,7 @@ public class UpgradeManager {
                 }
             }
 
+            // 归档失败只告警：不因历史版本留存失败而阻断本次上传
             try {
                 archivePackage(mf.version, incoming);
             } catch (RuntimeException e) {
@@ -300,6 +369,7 @@ public class UpgradeManager {
             }
             deleteQuietly(incoming);
 
+            // 替换 current，并清理上一个待应用任务的解压目录（其包已不可再应用）
             synchronized (lock) {
                 if (current != null && current.id != null && !current.id.isEmpty()) {
                     deleteTreeQuietly(unpackedDir.resolve(current.id));
@@ -309,6 +379,7 @@ public class UpgradeManager {
             LOG.info("升级包已上传: id={}, version={}, agentArches={}", id, mf.version, task.agentArches);
             return task;
         } catch (UpgradeException e) {
+            // 任一校验失败都清理本次解压与临时包，保留原有 current 不受影响
             deleteTreeQuietly(unpackDir);
             deleteQuietly(incoming);
             throw e;
@@ -317,7 +388,12 @@ public class UpgradeManager {
 
     // ---- 应用 ----
 
-    /** 执行升级：基于当前待应用任务备份并替换组件后重启。 */
+    /**
+     * 执行升级：基于当前待应用任务备份并替换组件后重启。
+     *
+     * <p>入口处校验待应用任务与版本，并把状态置为 applying；失败时把错误写回 current，
+     * 成功时写回 success。具体替换逻辑复用 {@link #applyCore}。</p>
+     */
     public UpgradeTask apply(String operator) {
         ensureEnabled();
         String op = operator == null ? "" : operator;
@@ -331,6 +407,7 @@ public class UpgradeManager {
             if ("applying".equals(t.status)) {
                 throw new UpgradeException("升级正在进行中");
             }
+            // 应用前再次校验：上传后当前版本可能已变化，避免重复应用或降级
             UpgradeVersion.validateVersionForUpload(cfg.currentVersion(), t.version, t.previousVersionMin);
             t.status = "applying";
             unpackRoot = unpackedDir.resolve(t.id);
@@ -355,9 +432,22 @@ public class UpgradeManager {
         }
     }
 
-    /** 升级/回退的公共核心：备份当前 server/web/agent → 替换组件 → 重启 → 记录历史。 */
+    /**
+     * 升级/回退的公共核心：备份当前 server/web/agent → 替换组件 → 重启 → 记录历史。
+     *
+     * <p>并发控制：用 {@code applying} 标志保证同一时刻只有一场升级或回退，冲突时抛出
+     * 带失败任务的 {@link UpgradeException}，由控制器返回 500 {@code {task,error}}。</p>
+     *
+     * <p>失败处理：组件校验/备份目录创建失败直接记失败历史并抛出；替换阶段的错误收集到
+     * applyErrors，任一组件失败时恢复本次已替换的 server/web（有备份则还原，无备份则删除），
+     * agent/脚本/CDN 文件不参与回滚（与 Go 版一致，重试即可覆盖）；只有 server 真正替换成功
+     * 且无任何错误时才调用重启，避免未替换 server 时误重启。</p>
+     *
+     * <p>解压目录清理：成功时删除 unpackRoot；失败时保留，便于修复后直接重试 apply。</p>
+     */
     private UpgradeTask applyCore(String id, String version, List<UpgradeComponent> components,
                                   Path unpackRoot, String operator, String action) {
+        // 互斥门禁：同一时刻只允许一场升级/回退，冲突立即返回可诊断失败任务
         synchronized (lock) {
             if (applying) {
                 UpgradeTask conflict = new UpgradeTask();
@@ -378,6 +468,7 @@ public class UpgradeManager {
             t.components = copyComponents(components);
             List<UpgradeComponent> comps = components == null ? List.of() : components;
 
+            // 应用前再次校验包内组件存在性与 sha256，防止解压后文件被篡改或损坏
             try {
                 verifyComponents(unpackRoot, comps);
             } catch (UpgradeException e) {
@@ -388,6 +479,7 @@ public class UpgradeManager {
             }
             fillMetadata(t, comps, unpackRoot);
 
+            // 每次应用使用独立时间戳备份目录，后续按 backupKeep 裁剪最旧目录
             String ts = LocalDateTime.now().format(TS_FORMAT);
             Path backupDir = backupsDir.resolve(ts);
             try {
@@ -399,13 +491,14 @@ public class UpgradeManager {
                 throw new UpgradeException(e.getMessage(), t);
             }
 
+            // 目标位置按配置固定：server 二进制、web 目录、agent CDN 根与安装脚本路径
             Path serverBin = cfg.binDir().resolve("monitor-server");
             boolean agentUpdated = false;
             boolean serverApplied = false;
             boolean webApplied = false;
             List<String> applyErrors = new ArrayList<>();
 
-            // 0) 升级前备份配置文件
+            // 0) 升级前备份配置文件（server.yaml 与额外配置），备份失败记入错误但不中断后续替换
             try {
                 backupConfigs(backupDir.resolve("configs"), version, applyErrors);
             } catch (IOException e) {
@@ -413,7 +506,7 @@ public class UpgradeManager {
                 LOG.warn("升级前配置文件备份失败: {}", e.getMessage());
             }
 
-            // 1) 替换 server（仅当前架构）
+            // 1) 替换 server（仅当前架构）：先备份旧文件，再同目录临时文件原子替换
             for (UpgradeComponent c : comps) {
                 if (!"server".equals(c.name) || !currentArch().equals(c.arch)) {
                     continue;
@@ -439,7 +532,7 @@ public class UpgradeManager {
                 LOG.warn("升级包不包含当前架构 server 二进制: arch={}", currentArch());
             }
 
-            // 2) 替换 web
+            // 2) 替换 web：仅处理 action=sync_dir 的目录组件，先备份旧目录再原子切换
             for (UpgradeComponent c : comps) {
                 if (!"web".equals(c.name) || !"sync_dir".equals(c.action)) {
                     continue;
@@ -461,7 +554,7 @@ public class UpgradeManager {
                 break;
             }
 
-            // 3) 新 agent 复制到自带 CDN；不主动推送主机升级
+            // 3) 新 agent 复制到自带 CDN；不主动推送主机升级（由 Agent 升级接口按需下发）
             for (UpgradeComponent c : comps) {
                 if (!"agent".equals(c.name) || c.arch == null || c.arch.isEmpty()) {
                     continue;
@@ -490,7 +583,7 @@ public class UpgradeManager {
                 }
             }
 
-            // 3b) 新 agent-install.sh 复制到 AgentScriptPath
+            // 3b) 新 agent-install.sh 复制到 AgentScriptPath（配置为空时跳过）
             if (cfg.agentScriptPath() != null && !cfg.agentScriptPath().toString().isBlank()) {
                 for (UpgradeComponent c : comps) {
                     if (!"agent-script".equals(c.name)) {
@@ -514,7 +607,8 @@ public class UpgradeManager {
                 }
             }
 
-            // 任一组件替换失败时恢复本次已经替换的 server/web，避免留下混合版本
+            // 任一组件替换失败时恢复本次已经替换的 server/web，避免留下混合版本；
+            // 备份存在则还原，原本不存在则删除新文件。agent 与脚本不回滚。
             if (!applyErrors.isEmpty()) {
                 if (serverApplied) {
                     Path backup = backupDir.resolve("monitor-server");
@@ -544,6 +638,7 @@ public class UpgradeManager {
                 }
             }
 
+            // 备份目录只保留最近 backupKeep 份（按时间戳名称排序，删除最旧）
             pruneBackups();
 
             // 替换成功后解压目录即无用；失败时保留，便于直接重试应用
@@ -551,7 +646,7 @@ public class UpgradeManager {
                 deleteTreeQuietly(unpackRoot);
             }
 
-            // 4) 重启 server（仅在确实替换了 server 二进制时）
+            // 4) 重启 server（仅在确实替换了 server 二进制且此前无错误时）
             if (serverApplied && applyErrors.isEmpty()) {
                 try {
                     restart();
@@ -572,12 +667,17 @@ public class UpgradeManager {
             }
             return t;
         } finally {
+            // 无论成功或失败都释放互斥标志，避免后续升级被永久阻塞
             synchronized (lock) {
                 applying = false;
             }
         }
     }
 
+    /**
+     * 填充应用/回退返回任务的展示字段：当前架构 server 的架构与大小、web 大小、agent 架构列表。
+     * 读取失败不影响应用流程，仅保持默认 0/空值。
+     */
     private void fillMetadata(UpgradeTask t, List<UpgradeComponent> comps, Path unpackRoot) {
         String arch = currentArch();
         for (UpgradeComponent c : comps) {
@@ -613,10 +713,17 @@ public class UpgradeManager {
 
     // ---- 回退 ----
 
-    /** 从归档中回退到指定版本：解压归档包后执行与升级相同的替换流程。 */
+    /**
+     * 从归档中回退到指定版本：解压归档包后执行与升级相同的替换流程。
+     *
+     * <p>先在归档索引中确认版本存在，再检查归档 tar.gz 文件；临时解压到
+     * {@code unpacked/rb-<id>}，读取 manifest 后复用 {@link #applyCore}（action=rollback_to），
+     * 结束后无论成败都删除临时解压目录。</p>
+     */
     public UpgradeTask rollbackTo(String version, String operator) {
         ensureEnabled();
         String v = version == null ? "" : version;
+        // 归档索引校验：未归档版本不能回退（与 Go 版错误文案一致）
         synchronized (lock) {
             boolean found = false;
             for (UpgradeArchiveEntry e : archive) {
@@ -629,6 +736,7 @@ public class UpgradeManager {
                 throw new UpgradeException("未找到版本 " + v + " 的归档包，无法回退");
             }
         }
+        // 索引存在但文件被手工删除时给出明确提示，而不是解压报错
         Path srcTar = archiveDir.resolve(sanitizeVersion(v) + ".tar.gz");
         if (!Files.exists(srcTar)) {
             throw new UpgradeException("版本 " + v + " 的归档包文件缺失");
@@ -661,6 +769,7 @@ public class UpgradeManager {
             if (mf == null) {
                 mf = new UpgradeManifest();
             }
+            // 归档包缺版本字段时用请求的版本号兜底，保证历史记录可读
             if (mf.version == null || mf.version.isEmpty()) {
                 mf.version = v;
             }
@@ -670,6 +779,7 @@ public class UpgradeManager {
             return applyCore(id, mf.version, mf.components, unpackDir,
                     operator == null ? "" : operator, "rollback_to");
         } finally {
+            // 回退用的临时解压目录不保留（applyCore 成功时也会删，失败时这里兜底）
             deleteTreeQuietly(unpackDir);
         }
     }
@@ -680,6 +790,7 @@ public class UpgradeManager {
     public List<UpgradeArchiveEntry> archive() {
         synchronized (lock) {
             List<UpgradeArchiveEntry> out = new ArrayList<>();
+            // 过滤文件已丢失的索引记录，避免前端展示无法回退的版本
             for (UpgradeArchiveEntry e : archive) {
                 if (Files.exists(archiveDir.resolve(sanitizeVersion(e.version) + ".tar.gz"))) {
                     out.add(copyArchive(e));
@@ -690,13 +801,18 @@ public class UpgradeManager {
         }
     }
 
-    /** 删除指定版本的归档升级包（含归档记录）。 */
+    /**
+     * 删除指定版本的归档升级包（含归档记录）。
+     *
+     * <p>禁止删除正在运行的当前版本；版本为空或不存在时抛出可展示错误。</p>
+     */
     public void deleteArchive(String version) {
         ensureEnabled();
         String v = version == null ? "" : version.trim();
         if (v.isEmpty()) {
             throw new UpgradeException("缺少版本号");
         }
+        // 当前运行版本的归档包是回退兜底，禁止删除
         if (cfg.currentVersion() != null && !cfg.currentVersion().isEmpty()
                 && v.equals(cfg.currentVersion())) {
             throw new UpgradeException("版本 " + v + " 正在运行，其升级包不能删除");
@@ -727,6 +843,7 @@ public class UpgradeManager {
     /** 把上传的原始 tar.gz 按版本归档，供随时回退；同版本重复上传则更新记录。 */
     void archivePackage(String version, Path srcTar) {
         String v = version == null ? "" : version;
+        // 文件名使用 sanitizeVersion 处理，防止版本号中的路径分隔符逃出 archive 目录
         Path dst = archiveDir.resolve(sanitizeVersion(v) + ".tar.gz");
         try {
             copyFile(srcTar, dst);
@@ -742,6 +859,7 @@ public class UpgradeManager {
         synchronized (lock) {
             boolean replaced = false;
             long now = System.currentTimeMillis();
+            // 同版本重复上传覆盖归档文件并刷新时间/大小，不新增重复条目
             for (UpgradeArchiveEntry e : archive) {
                 if (v.equals(e.version)) {
                     e.uploadedAt = now;
@@ -781,6 +899,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 追加一条升级历史并立即持久化；agentCDN 为 false 时字段留空不序列化。 */
     private void recordHistory(String id, String version, String action, String operator,
                                String result, String detail, boolean agentCDN) {
         UpgradeHistoryEntry entry = new UpgradeHistoryEntry();
@@ -798,6 +917,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 加载升级历史索引；文件缺失或损坏时忽略（损坏告警），不影响服务启动。 */
     private void loadHistory() {
         if (!Files.exists(histPath)) {
             return;
@@ -814,14 +934,20 @@ public class UpgradeManager {
         }
     }
 
+    /** 持久化历史索引；调用方必须持有 {@link #lock}。 */
     private void saveHistoryLocked() {
         writeJsonAtomic(histPath, history);
     }
 
+    /** 持久化归档索引；调用方必须持有 {@link #lock}。 */
     private void saveArchiveLocked() {
         writeJsonAtomic(archivePath, archive);
     }
 
+    /**
+     * 加载归档索引，并过滤掉归档 tar.gz 已不存在的条目（例如被手工清理），
+     * 避免回退接口选中后才发现文件缺失。
+     */
     private void loadArchive() {
         if (!Files.exists(archivePath)) {
             return;
@@ -846,6 +972,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 写 JSON 到临时文件再原子替换目标，避免进程中断留下半截索引；写失败仅告警。 */
     private void writeJsonAtomic(Path path, Object value) {
         try {
             byte[] data = mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(value);
@@ -858,6 +985,7 @@ public class UpgradeManager {
             try {
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
+                // 某些文件系统不支持 ATOMIC_MOVE，退化为普通覆盖移动
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException e) {
@@ -867,6 +995,7 @@ public class UpgradeManager {
 
     // ---- 工具 ----
 
+    /** 启动时清理 unpacked 目录下的所有残留（上次进程退出后已无对应内存任务）。 */
     private static void pruneUnpacked(Path dir) {
         Path root = dir.resolve("unpacked");
         if (!Files.isDirectory(root)) {
@@ -885,6 +1014,10 @@ public class UpgradeManager {
         }
     }
 
+    /**
+     * 把版本号转成安全文件名片段：去除首尾空白，空值记为 unknown，
+     * 并把路径分隔符、冒号、空格与 ".." 替换为下划线，防止归档文件逃出目录。
+     */
     static String sanitizeVersion(String v) {
         String s = v == null ? "" : v.trim();
         if (s.isEmpty()) {
@@ -894,6 +1027,7 @@ public class UpgradeManager {
                 .replace(" ", "_").replace("..", "_");
     }
 
+    /** 按备份目录名（时间戳）排序，只保留最近 backupKeep 份，删除最旧目录。 */
     private void pruneBackups() {
         if (!Files.isDirectory(backupsDir)) {
             return;
@@ -913,6 +1047,10 @@ public class UpgradeManager {
         }
     }
 
+    /**
+     * 备份 server.yaml 与额外配置文件到本次备份目录，文件名附加目标版本与时间戳。
+     * 单个配置备份失败写入 applyErrors（触发应用失败与回滚），不直接抛出。
+     */
     private void backupConfigs(Path dir, String version, List<String> applyErrors) throws IOException {
         List<Path> paths = new ArrayList<>();
         if (cfg.serverConfigPath() != null && !cfg.serverConfigPath().toString().isBlank()) {
@@ -942,6 +1080,10 @@ public class UpgradeManager {
         }
     }
 
+    /**
+     * 重启 Server：优先使用注入的 Restarter；未注入且非 systemd 模式直接报错；
+     * systemd 模式异步启动 {@code systemctl restart <service>}，不阻塞当前请求等待结果。
+     */
     private void restart() throws Exception {
         if (restarter != null) {
             restarter.restart();
@@ -953,6 +1095,7 @@ public class UpgradeManager {
         ProcessBuilder pb = new ProcessBuilder("systemctl", "restart", cfg.service());
         pb.inheritIO();
         Process p = pb.start();
+        // 守护线程等待 systemctl 退出，仅用于回收子进程，不阻塞接口响应
         Thread waiter = new Thread(() -> {
             try {
                 p.waitFor();
@@ -964,6 +1107,13 @@ public class UpgradeManager {
         waiter.start();
     }
 
+    /**
+     * 解压 tar.gz 到目标目录。
+     *
+     * <p>安全措施：先用 {@link #tarLeadingPrefix} 判断是否所有文件都在唯一顶层目录下，
+     * 是则剥离该前缀；每个条目的目标路径都 normalize 后校验必须仍在目标目录内（zip-slip 防护）。
+     * 目录条目创建目录，文件条目创建父目录、写出内容并尽量恢复 POSIX 权限位。</p>
+     */
     private static void untarGz(Path src, Path dst) throws IOException {
         String prefix = tarLeadingPrefix(src);
         Path cleanDst = dst.toAbsolutePath().normalize();
@@ -973,6 +1123,7 @@ public class UpgradeManager {
             TarArchiveEntry entry;
             while ((entry = tar.getNextEntry()) != null) {
                 String name = entry.getName();
+                // 包内所有文件共享同一顶层目录时剥离，支持 tar -czf pkg.tar.gz pkg/ 的常见打包方式
                 if (!prefix.isEmpty()) {
                     if (name.startsWith(prefix)) {
                         name = name.substring(prefix.length());
@@ -1001,6 +1152,10 @@ public class UpgradeManager {
         }
     }
 
+    /**
+     * 判断 tar.gz 内所有文件是否共享同一个顶层目录，是则返回 "目录名/" 作为待剥离前缀；
+     * 若存在多个顶层条目、没有文件或读取失败，返回空串表示按原路径解压。
+     */
     private static String tarLeadingPrefix(Path src) {
         try (InputStream fis = Files.newInputStream(src);
              GZIPInputStream gz = new GZIPInputStream(fis);
@@ -1029,10 +1184,12 @@ public class UpgradeManager {
         }
     }
 
+    /** 复制普通文件并设置默认权限 0644。 */
     private static void copyFile(Path src, Path dst) throws IOException {
         copyFileMode(src, dst, 0644);
     }
 
+    /** 复制文件并设置指定 POSIX 权限位（非 POSIX 文件系统忽略权限设置）。 */
     private static void copyFileMode(Path src, Path dst, int mode) throws IOException {
         Path parent = dst.toAbsolutePath().getParent();
         if (parent != null) {
@@ -1052,6 +1209,7 @@ public class UpgradeManager {
         if (parent != null) {
             Files.createDirectories(parent);
         }
+        // 临时文件必须与目标同目录，才能保证同一文件系统上的原子重命名
         Path tmp = Files.createTempFile(parent, ".upgrade-", "");
         try {
             try (InputStream in = Files.newInputStream(src);
@@ -1062,6 +1220,7 @@ public class UpgradeManager {
             try {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
+                // 文件系统不支持原子移动时退化为普通覆盖
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally {
@@ -1069,6 +1228,10 @@ public class UpgradeManager {
         }
     }
 
+    /**
+     * 用源目录完整替换目标目录：先清空目标目录，再递归复制源目录内容。
+     * 文件权限只保留执行位（&amp; 0755），全无权限时回退 0644。
+     */
     private static void syncDir(Path src, Path dst) throws IOException {
         Files.createDirectories(dst);
         try (Stream<Path> existing = Files.list(dst)) {
@@ -1103,6 +1266,7 @@ public class UpgradeManager {
         if (parent != null) {
             Files.createDirectories(parent);
         }
+        // 同级 staging 目录：同步完成后再 rename 切换，失败时原目录不受影响
         Path stage = parent.resolve(".upgrade-web-" + randHex(8));
         try {
             syncDir(src, stage);
@@ -1114,6 +1278,7 @@ public class UpgradeManager {
             try {
                 Files.move(stage, target);
             } catch (IOException e) {
+                // 切换失败时把旧目录挪回原位，保留原始错误继续上抛
                 if (hadOld) {
                     try {
                         Files.move(old, target);
@@ -1131,6 +1296,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 计算文件 SHA-256，返回 64 位小写十六进制（不含 "sha256:" 前缀）。 */
     private static String fileSha256(Path path) throws IOException {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -1147,6 +1313,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 计算文件或目录的总字节数；目录递归累加所有文件大小，用于任务展示。 */
     private static long pathSize(Path path) throws IOException {
         if (!Files.isDirectory(path)) {
             return Files.size(path);
@@ -1162,6 +1329,7 @@ public class UpgradeManager {
         return total[0];
     }
 
+    /** 解析组件声明的八进制权限；未声明或非法时使用 fallback。 */
     private static int componentMode(UpgradeComponent c, int fallback) {
         if (c.mode == null || c.mode.isBlank()) {
             return fallback;
@@ -1170,6 +1338,7 @@ public class UpgradeManager {
         return parsed == null ? fallback : parsed;
     }
 
+    /** 按八进制解析权限字符串，非法返回 null。 */
     private static Integer parseOctal(String s) {
         try {
             return Integer.parseInt(s.trim(), 8);
@@ -1178,6 +1347,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 把数字权限位转换为 POSIX 权限集合并设置；非 POSIX 文件系统（如 Windows）静默忽略。 */
     private static void setMode(Path path, int mode) {
         try {
             Set<PosixFilePermission> perms = EnumSet.noneOf(PosixFilePermission.class);
@@ -1196,6 +1366,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 读取 POSIX 权限位并转为数字；不支持或读取失败时返回 0644。 */
     private static int modeOf(Path path) {
         try {
             Set<PosixFilePermission> perms = Files.getPosixFilePermissions(path);
@@ -1215,6 +1386,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 删除单个文件/空目录，失败忽略（用于清理临时文件）。 */
     private static void deleteQuietly(Path path) {
         try {
             Files.deleteIfExists(path);
@@ -1223,6 +1395,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 递归删除目录树，失败忽略（用于清理解压/备份残留）。 */
     private static void deleteTreeQuietly(Path path) {
         try {
             deleteTree(path);
@@ -1231,6 +1404,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 递归删除目录树；路径不存在时直接返回，删除文件后按后序删除目录。 */
     private static void deleteTree(Path path) throws IOException {
         if (path == null || !Files.exists(path)) {
             return;
@@ -1250,16 +1424,22 @@ public class UpgradeManager {
         });
     }
 
+    /** 生成任务/临时目录 ID：时间戳（纳秒取正）+ 8 位随机十六进制，避免同毫秒冲突。 */
     private static String nextId() {
         return (System.nanoTime() & Long.MAX_VALUE) + "-" + randHex(4);
     }
 
+    /** 生成 n 字节随机数的十六进制字符串（长度 2n）。 */
     private static String randHex(int n) {
         byte[] bytes = new byte[n];
         RANDOM.nextBytes(bytes);
         return HexFormat.of().formatHex(bytes);
     }
 
+    /**
+     * 把 manifest 中的组件相对路径解析到解压根目录下，并拒绝空路径与路径穿越
+     * （解析后必须仍在根目录内）。
+     */
     static Path safeComponentPath(Path root, String source) {
         if (source == null || source.trim().isEmpty()) {
             throw new UpgradeException("manifest component.source 不能为空");
@@ -1272,6 +1452,10 @@ public class UpgradeManager {
         return target;
     }
 
+    /**
+     * 应用前校验组件：路径安全、文件存在；单文件组件若带 checksum，则要求 64 位十六进制
+     * 并重新计算 sha256 比对（忽略大小写）。目录组件跳过摘要校验。
+     */
     private static void verifyComponents(Path root, List<UpgradeComponent> components) {
         for (UpgradeComponent c : components) {
             if (c == null) {
@@ -1301,6 +1485,7 @@ public class UpgradeManager {
         }
     }
 
+    /** 深拷贝组件列表，过滤 null 元素，供失败任务快照使用。 */
     private static List<UpgradeComponent> copyComponents(List<UpgradeComponent> components) {
         List<UpgradeComponent> out = new ArrayList<>();
         if (components != null) {
@@ -1313,6 +1498,7 @@ public class UpgradeManager {
         return out;
     }
 
+    /** 复制归档记录，避免接口返回后调用方修改内部列表元素。 */
     private static UpgradeArchiveEntry copyArchive(UpgradeArchiveEntry e) {
         UpgradeArchiveEntry c = new UpgradeArchiveEntry();
         c.id = e.id;
@@ -1323,6 +1509,7 @@ public class UpgradeManager {
         return c;
     }
 
+    /** 复制历史记录，避免接口返回后调用方修改内部列表元素。 */
     private static UpgradeHistoryEntry copyHistory(UpgradeHistoryEntry e) {
         UpgradeHistoryEntry c = new UpgradeHistoryEntry();
         c.id = e.id;

@@ -31,6 +31,7 @@ public class ApprovalExecutor {
     private final AgentUpgradeService agentUpgrade;
     private final DockerService docker;
     private final K8sService k8s;
+    /** Server 自身升级管理器；为 null 或未启用时，system:upgrade 审批执行失败。 */
     private final UpgradeManager upgrade;
 
     public ApprovalExecutor(DefenseStore defense, NodeRegistry nodes, OpsService ops) {
