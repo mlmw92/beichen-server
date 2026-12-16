@@ -199,6 +199,34 @@ class InspectSchedulerTest {
     }
 
     @Test
+    void moduleGateSkipsAutomaticTickOnly() {
+        assets.upsertDiscovered(AssetStore.TYPE_HOST, "web-01", "web-01", "web-01",
+                Map.of("ip", "10.0.0.1"));
+        InspectScheduler s = scheduler(resolver(admin, limited));
+        s.save(enabledConfig(), "ops");
+        s.setModuleGate(key -> key.equals("inspect"));
+
+        s.tick();
+        assertEquals(0, s.config().lastRunId, "模块关闭时自动巡检跳过");
+
+        InspectScheduleRun manual = s.runNow("ops", true);
+        assertTrue(manual.error().isEmpty(), "手动巡检不受模块开关影响");
+        assertTrue(manual.manual());
+        long runId = s.config().lastRunId;
+
+        // 所属域关闭同样跳过自动巡检
+        now.addAndGet(2 * 3_600_000L);
+        s.setModuleGate(key -> key.equals("assets"));
+        s.tick();
+        assertEquals(runId, s.config().lastRunId, "所属域关闭时自动巡检跳过");
+
+        // 重新开启后恢复自动巡检
+        s.setModuleGate(key -> false);
+        s.tick();
+        assertNotEquals(runId, s.config().lastRunId, "模块开启后自动巡检恢复");
+    }
+
+    @Test
     void statusReportsNextRunOnlyWhenEnabled() {
         InspectScheduler s = scheduler(resolver(admin, limited));
         s.save(enabledConfig(), "ops");

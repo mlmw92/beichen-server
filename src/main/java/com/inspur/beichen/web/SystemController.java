@@ -2,28 +2,20 @@ package com.inspur.beichen.web;
 
 import com.inspur.beichen.auth.RequirePermission;
 import com.inspur.beichen.config.LegacyConfig;
-import com.inspur.beichen.configdoc.ConfigDocumentPersister;
-import com.inspur.beichen.configdoc.ConfigDocumentStore;
-import com.inspur.beichen.configdoc.KeyMaterial;
 import com.inspur.beichen.dial.DialStatusService;
 import com.inspur.beichen.ingest.AgentAuth;
 import org.springframework.web.bind.annotation.*;
 
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** 系统级接口：版本、就绪检查、公开状态页、界面设置、Agent 安装信息与密钥校验。 */
+/** 系统级接口：版本、就绪检查、公开状态页、Agent 安装信息与密钥校验（界面设置在 UiSettingsController）。 */
 @RestController
 public class SystemController {
 
     /** 当前服务版本号。 */
     public static final String VERSION = "0.1.0-SNAPSHOT";
 
-    /** 配置文档存储（用于 ui_settings）。 */
-    private final ConfigDocumentStore documents;
-    /** 密钥材料，提供配置文档加解密主密钥。 */
-    private final KeyMaterial keys;
     /** Agent 认证配置（安装命令拼接与密钥下发）。 */
     private final LegacyConfig.AgentAuth agentAuth;
     /** 运行期 Agent 密钥校验器。 */
@@ -31,12 +23,9 @@ public class SystemController {
     /** 拨测公开状态服务。 */
     private final DialStatusService dialStatus;
 
-    /** 注入配置文档、密钥、Agent 认证与拨测状态依赖。 */
-    public SystemController(ConfigDocumentStore documents, KeyMaterial keys,
-                            LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
+    /** 注入 Agent 认证与拨测状态依赖。 */
+    public SystemController(LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
                             DialStatusService dialStatus) {
-        this.documents = documents;
-        this.keys = keys;
         this.agentAuth = agentAuth;
         this.agentAuthCheck = agentAuthCheck;
         this.dialStatus = dialStatus;
@@ -63,40 +52,6 @@ public class SystemController {
     @GetMapping("/api/v1/status")
     public Map<String, Object> publicStatus() {
         return dialStatus.status();
-    }
-
-    /** 读取界面设置 JSON；配置不存在或解析失败时返回默认界面文案。 */
-    @GetMapping("/api/v1/ui/settings")
-    public Map<String, Object> settings() {
-        ConfigDocumentPersister p = new ConfigDocumentPersister(documents, "ui_settings", keys.masterKey(), "json");
-        byte[] data = p.load();
-        if (data == null) {
-            Map<String, Object> defaults = new LinkedHashMap<>();
-            defaults.put("name", "北辰");
-            defaults.put("logo", "");
-            defaults.put("footer", "");
-            defaults.put("subtitle", "运维平台");
-            return defaults;
-        }
-        try {
-            return new com.fasterxml.jackson.databind.ObjectMapper().readValue(data, Map.class);
-        } catch (Exception e) {
-            return Map.of("name", "北辰", "logo", "", "footer", "", "subtitle", "运维平台");
-        }
-    }
-
-    /** 保存界面设置 JSON（需 system:config 权限）；持久化失败抛出 409 由统一异常处理。 */
-    @PutMapping("/api/v1/ui/settings")
-    @RequirePermission("system:config")
-    public Map<String, Object> saveSettings(@RequestBody Map<String, Object> body) {
-        try {
-            byte[] data = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(body);
-            new ConfigDocumentPersister(documents, "ui_settings", keys.masterKey(), "json")
-                    .save(data, "system");
-            return Map.of("ok", true, "config", body);
-        } catch (Exception e) {
-            throw new IllegalStateException("保存界面设置失败", e);
-        }
     }
 
     /**

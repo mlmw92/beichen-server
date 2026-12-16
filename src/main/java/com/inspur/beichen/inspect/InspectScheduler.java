@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /**
  * 配置巡检的周期化调度。
@@ -57,6 +58,8 @@ public class InspectScheduler {
     private final Object lock = new Object();
     /** 是否正在执行巡检（防止重入）。 */
     private boolean running;
+    /** 模块关闭判定函数：命中 inspect 或 assets 时跳过自动巡检（手动执行不受影响）。 */
+    private volatile Predicate<String> moduleGate;
 
     /** 构造器，注入巡检服务、配置文档存储、身份解析器与时钟，并加载已保存的调度配置。 */
     public InspectScheduler(InspectService service, ConfigDocumentStore documents,
@@ -211,9 +214,17 @@ public class InspectScheduler {
         }
     }
 
+    /** 注入模块关闭判定函数。 */
+    public void setModuleGate(Predicate<String> gate) {
+        this.moduleGate = gate;
+    }
+
     /** 每分钟检查一次是否到点；启动时不立即执行（频繁重启的机器不该每次启动都跑一轮）。 */
     @Scheduled(fixedDelay = TICK_MS, initialDelay = TICK_MS)
     public void tick() {
+        if (moduleDisabled()) {
+            return;
+        }
         InspectScheduleConfig cfg = config;
         if (!cfg.enabled) {
             return;
@@ -223,6 +234,12 @@ public class InspectScheduler {
             return;
         }
         runNow("", false);
+    }
+
+    /** 判断 inspect 或 assets 模块是否被关闭。 */
+    private boolean moduleDisabled() {
+        Predicate<String> gate = moduleGate;
+        return gate != null && (gate.test("inspect") || gate.test("assets"));
     }
 
     /** 构造带错误信息且未产生巡检记录的失败结果。 */

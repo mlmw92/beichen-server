@@ -47,6 +47,8 @@ import com.inspur.beichen.security.DefenseStore;
 import com.inspur.beichen.security.SecurityStore;
 import com.inspur.beichen.asset.AssetStore;
 import com.inspur.beichen.dashboard.DashboardStore;
+import com.inspur.beichen.screen.ScreenConfigStore;
+import com.inspur.beichen.ui.UiSettingsStore;
 import com.inspur.beichen.inspect.InspectStore;
 import com.inspur.beichen.report.ReportController;
 import com.inspur.beichen.report.ReportGenerator;
@@ -359,10 +361,24 @@ public class BeichenBeans {
      */
     @Bean
     public DialScheduler dialScheduler(DialTaskStore store, RemoteWriteClient writer,
-                                       AlertEvaluator evaluator, AlertEventStore events) {
+                                       AlertEvaluator evaluator, AlertEventStore events,
+                                       UiSettingsStore uiSettings) {
         DialScheduler scheduler = new DialScheduler(store, new DialExecutor()::run, writer::write);
         scheduler.setSink(new DialAlertBridge(evaluator, System::currentTimeMillis, events));
+        scheduler.setModuleGate(uiSettings::disabled);
         return scheduler;
+    }
+
+    /** UI 品牌与模块开关存储（命名空间 ui，明文 YAML，与 Go 版共用；旧版 ui_settings 自动迁移）。 */
+    @Bean
+    public UiSettingsStore uiSettingsStore(ConfigDocumentStore documents, KeyMaterial keys) {
+        return new UiSettingsStore(documents, keys.masterKey());
+    }
+
+    /** 数据大屏配置存储（命名空间 screen，明文 YAML，与 Go 版共用）。 */
+    @Bean
+    public ScreenConfigStore screenConfigStore(ConfigDocumentStore documents) {
+        return new ScreenConfigStore(documents);
     }
 
     /** VictoriaLogs 日志客户端（写入与查询）。 */
@@ -395,10 +411,12 @@ public class BeichenBeans {
     @Bean
     public ReportScheduler reportScheduler(ReportGenerator generator, ConfigDocumentStore documents,
                                            AuthService auth, ObjectProvider<AuthStore> users,
-                                           NodeRegistry nodes) {
-        return new ReportScheduler(generator, documents,
+                                           NodeRegistry nodes, UiSettingsStore uiSettings) {
+        ReportScheduler scheduler = new ReportScheduler(generator, documents,
                 username -> ReportScope.resolveUser(username, auth, users.getIfAvailable(), nodes),
                 System::currentTimeMillis);
+        scheduler.setModuleGate(uiSettings::disabled);
+        return scheduler;
     }
 
     /** 巡检报告接口控制器。 */
@@ -444,8 +462,9 @@ public class BeichenBeans {
      */
     @Bean
     public InspectScheduler inspectScheduler(InspectService service, ConfigDocumentStore documents,
-                                             AuthService auth, ObjectProvider<AuthStore> users) {
-        return new InspectScheduler(service, documents, username -> {
+                                             AuthService auth, ObjectProvider<AuthStore> users,
+                                             UiSettingsStore uiSettings) {
+        InspectScheduler scheduler = new InspectScheduler(service, documents, username -> {
             if (!auth.enabled()) {
                 return Optional.of(AuthPrincipal.superAdmin(username == null ? "" : username));
             }
@@ -455,5 +474,7 @@ public class BeichenBeans {
             }
             return store.findUser(username).filter(User::enabled).map(store::expand);
         }, System::currentTimeMillis);
+        scheduler.setModuleGate(uiSettings::disabled);
+        return scheduler;
     }
 }

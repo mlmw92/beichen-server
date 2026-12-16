@@ -180,6 +180,35 @@ class DialSchedulerTest {
         assertEquals("站点-dt-a", written.get(0).labels.get("name"));
     }
 
+    @Test
+    void moduleGateSkipsAutomaticTickOnly() {
+        store.create(task("dt-a", "http", 10, 2));
+        AtomicInteger calls = new AtomicInteger();
+        DialScheduler scheduler = new DialScheduler(store, t -> {
+            calls.incrementAndGet();
+            return DialResult.up(t.id(), 1.0);
+        }, metrics -> {
+        });
+        // 关闭拨测页面或所属监控域：自动调度跳过
+        scheduler.setModuleGate(key -> key.equals("dialtest"));
+        scheduler.tick();
+        assertEquals(0, calls.get(), "模块关闭时自动调度跳过");
+
+        // 直接执行（手动/立即执行路径）不受模块开关影响
+        scheduler.runDue(1_000);
+        assertEquals(1, calls.get(), "手动执行不受模块开关影响");
+
+        // 所属域关闭同样跳过自动调度
+        scheduler.setModuleGate(key -> key.equals("monitoring"));
+        scheduler.tick();
+        assertEquals(1, calls.get(), "所属域关闭时自动调度跳过");
+
+        // 重新开启后自动调度恢复
+        scheduler.setModuleGate(key -> false);
+        scheduler.tick();
+        assertEquals(2, calls.get(), "模块开启后自动调度恢复");
+    }
+
     private static final class FakeSink implements DialAlertSink {
         final List<Boolean> dialAlerts = new ArrayList<>();
         final List<DialTask> certAlerts = new ArrayList<>();

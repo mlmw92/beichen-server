@@ -328,6 +328,14 @@ public class ApprovalController {
 
     /** 审批单全部目标节点都须在主体可访问分组内。 */
     private boolean inScope(AuthPrincipal principal, ApprovalRequest req) {
+        return inScope(principal, req, nodes);
+    }
+
+    /**
+     * 判断该身份能否看到/审批这条审批单：目标节点必须全部在资源范围内，
+     * 系统级动作（无目标节点）要求全局范围；未启用认证（principal 为 null）视为不受限。
+     */
+    public static boolean inScope(AuthPrincipal principal, ApprovalRequest req, NodeRegistry nodes) {
         if (principal == null || principal.isGlobal()) {
             return true;
         }
@@ -336,7 +344,7 @@ public class ApprovalController {
             return false;
         }
         for (String name : targets) {
-            Node node = nodes.get(name).orElse(null);
+            Node node = nodes == null ? null : nodes.get(name).orElse(null);
             if (node == null || !principal.canAccessGroup(node.group)) {
                 return false;
             }

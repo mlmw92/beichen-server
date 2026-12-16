@@ -115,8 +115,21 @@ public class AlertEventStore {
 
     /** 当前活跃（firing）事件；同一 (rule, node, instance) 只保留最新状态。 */
     public List<AlertEvent> active() {
+        try {
+            return activeWithError();
+        } catch (RuntimeException e) {
+            LOG.warn("告警事件查询失败", e);
+            return List.of();
+        }
+    }
+
+    /**
+     * 当前活跃（firing）事件，查询失败时抛出异常。
+     * 供值班台等需要把「查询失败」与「0 条告警」区分开的调用方使用。
+     */
+    public List<AlertEvent> activeWithError() {
         List<AlertEvent> out = new ArrayList<>();
-        for (AlertEvent ev : latestPerKey(load())) {
+        for (AlertEvent ev : latestPerKey(vm.queryLookback("system", METRIC, Map.of(), LOOKBACK))) {
             if (!ev.isTest() && AlertEvent.STATE_FIRING.equals(ev.state())) {
                 out.add(ev);
             }

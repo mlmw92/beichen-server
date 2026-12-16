@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * 拨测调度器：每秒唤醒，按每个任务独立的 interval 决定是否执行。
@@ -44,6 +45,8 @@ public class DialScheduler {
 
     /** 告警回调（可后置注入）。 */
     private volatile DialAlertSink sink;
+    /** 模块关闭判定函数：命中 dialtest 或 monitoring 时跳过自动调度（手动执行不受影响）。 */
+    private volatile Predicate<String> moduleGate;
 
     /** 下次执行时间（任务 ID -> 毫秒）。 */
     private final Map<String, Long> nextRun = new HashMap<>();
@@ -82,10 +85,24 @@ public class DialScheduler {
         }
     }
 
-    /** 定时唤醒入口。 */
+    /** 注入模块关闭判定函数。 */
+    public void setModuleGate(Predicate<String> gate) {
+        this.moduleGate = gate;
+    }
+
+    /** 定时唤醒入口：拨测页面或其所属监控域关闭时跳过自动调度。 */
     @Scheduled(fixedDelay = TICK_MS, initialDelay = TICK_MS)
     public void tick() {
+        if (moduleDisabled()) {
+            return;
+        }
         runDue(System.currentTimeMillis());
+    }
+
+    /** 判断 dialtest 或 monitoring 模块是否被关闭。 */
+    private boolean moduleDisabled() {
+        Predicate<String> gate = moduleGate;
+        return gate != null && (gate.test("dialtest") || gate.test("monitoring"));
     }
 
     /** 执行指定时刻到期的任务；时间参数独立便于验证。 */
