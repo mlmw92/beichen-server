@@ -18,6 +18,28 @@ public class AssetStore {
     public static final String TYPE_HOST = "host";
     /** 内置类型：中间件实例。 */
     public static final String TYPE_MIDDLEWARE = "middleware-instance";
+    /** 内置类型：容器（Pod）。 */
+    public static final String TYPE_POD = "pod";
+    /** 内置类型：工作负载。 */
+    public static final String TYPE_WORKLOAD = "workload";
+    /** 内置类型：K8s 服务。 */
+    public static final String TYPE_SERVICE = "service";
+    /** 内置类型：中间件集群。 */
+    public static final String TYPE_MIDDLEWARE_CLUSTER = "middleware-cluster";
+
+    /** 列表默认页大小。 */
+    public static final int DEFAULT_LIST_LIMIT = 50;
+    /** 列表最大页大小。 */
+    public static final int MAX_LIST_LIMIT = 500;
+    /** 已忽略过滤：连同已忽略一起返回。 */
+    public static final String IGNORED_WITH = "with";
+    /** 已忽略过滤：只返回已忽略。 */
+    public static final String IGNORED_ONLY = "only";
+
+    /** 类型模型属性统计上限。 */
+    private static final int MAX_MODEL_ATTRS = 200;
+    /** 默认运行态类型（短命对象，默认不进列表与健康度）。 */
+    private static final List<String> EPHEMERAL_TYPES = List.of(TYPE_POD, TYPE_WORKLOAD);
 
     /** 状态库 JDBC 模板。 */
     private final JdbcTemplate jdbc;
@@ -56,6 +78,16 @@ public class AssetStore {
                     created_at BIGINT NOT NULL,
                     UNIQUE(from_id, to_id, kind)
                 )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS asset_labels(
+                    asset_id BIGINT NOT NULL,
+                    `key` VARCHAR(128) NOT NULL,
+                    `value` TEXT NOT NULL,
+                    updated_at BIGINT NOT NULL,
+                    updated_by VARCHAR(128) NOT NULL DEFAULT '',
+                    PRIMARY KEY(asset_id, `key`)
+                )
                 """}) {
             try {
                 jdbc.execute(ddl);
@@ -69,7 +101,9 @@ public class AssetStore {
     private void ensureTypes() {
         try {
             for (String[] t : new String[][]{
-                    {TYPE_HOST, "主机"}, {TYPE_MIDDLEWARE, "中间件实例"}}) {
+                    {TYPE_HOST, "主机"}, {TYPE_MIDDLEWARE, "中间件实例"},
+                    {TYPE_POD, "容器（Pod）"}, {TYPE_WORKLOAD, "工作负载"},
+                    {TYPE_SERVICE, "K8s 服务"}, {TYPE_MIDDLEWARE_CLUSTER, "中间件集群"}}) {
                 jdbc.update("""
                         INSERT INTO asset_types(`key`, title, builtin, `schema`) VALUES(?,?,1,'{}')
                         ON DUPLICATE KEY UPDATE title=VALUES(title)
@@ -128,12 +162,22 @@ public class AssetStore {
             for (Map.Entry<String, String> e : attrs.entrySet()) {
                 String old = before.get(e.getKey());
                 String value = e.getValue() == null ? "" : e.getValue();
-                if (old != null && sameValue(old, value)) {
-                    continue;
+                boolean changed = old == null || !sameValue(old, value);
+                boolean written = true;
+                if (changed) {
+                    written = upsertAttr(id, e.getKey(), value, "discovery", now, "");
+                    if (written && !created) {
+                        appendChange(id, e.getKey(), old == null ? "" : old, value,
+                                "discovery", "", "update", now, "");
+                    }
                 }
-                if (upsertAttr(id, e.getKey(), value, "discovery", now) && !created) {
-                    appendChange(id, e.getKey(), old == null ? "" : old, value,
-                            "discovery", "", "update", now);
+                // 旧版 Agent 标签以 label.<key> 属性上报：同步写入管理标签表，
+                // 但不覆盖人工维护过的标签（updated_by 非空）。
+                if (written && e.getKey().startsWith("label.") && e.getKey().length() > 6) {
+                    String lk = e.getKey().substring(6);
+                    if (!manualLabelExists(id, lk)) {
+                        setLabelRow(id, lk, value, now, "");
+                    }
                 }
             }
         }
@@ -151,11 +195,18 @@ public class AssetStore {
     /** 写入一条资产变更记录；影响面的「近期变更」依赖它。 */
     private void appendChange(long assetId, String field, String oldValue, String newValue,
                               String source, String actor, String kind, long at) {
+        appendChange(assetId, field, oldValue, newValue, source, actor, kind, at, "");
+    }
+
+    /** 写入一条资产变更记录（带操作关联 id，用于「这次操作改了什么」）。 */
+    private void appendChange(long assetId, String field, String oldValue, String newValue,
+                              String source, String actor, String kind, long at, String requestId) {
         jdbc.update("""
                 INSERT INTO asset_changes(asset_id, field, old_value, new_value, source, actor, kind, at, request_id)
-                VALUES(?,?,?,?,?,?,?,?,'')
+                VALUES(?,?,?,?,?,?,?,?,?)
                 """, assetId, field, oldValue == null ? "" : oldValue,
-                newValue == null ? "" : newValue, source, actor, kind, at);
+                newValue == null ? "" : newValue, source, actor, kind, at,
+                requestId == null ? "" : requestId);
     }
 
     /** 值比较口径与巡检一致：忽略首尾空白与大小写。 */
@@ -172,23 +223,31 @@ public class AssetStore {
                 """, fromId, toId, kind, System.currentTimeMillis());
     }
 
-    /** 写入属性；若同 key 已有人工来源属性则不覆盖并返回 false。 */
+    /** 写入属性；采集来源遇到同 key 人工值时拒绝覆盖并返回 false。 */
     private boolean upsertAttr(long assetId, String key, String value, String source, long now) {
-        String existingSource = null;
-        try {
-            existingSource = jdbc.queryForObject(
-                    "SELECT source FROM asset_attrs WHERE asset_id=? AND `key`=? AND source='manual'",
-                    String.class, assetId, key);
-        } catch (EmptyResultDataAccessException ignored) {
-        }
-        if ("manual".equals(existingSource)) {
-            return false;
+        return upsertAttr(assetId, key, value, source, now, "");
+    }
+
+    /** 写入属性并记录更新人；采集来源遇到同 key 人工值时拒绝覆盖并返回 false。 */
+    private boolean upsertAttr(long assetId, String key, String value, String source, long now, String actor) {
+        if (!"manual".equals(source)) {
+            String existingSource = null;
+            try {
+                existingSource = jdbc.queryForObject(
+                        "SELECT source FROM asset_attrs WHERE asset_id=? AND `key`=? AND source='manual'",
+                        String.class, assetId, key);
+            } catch (EmptyResultDataAccessException ignored) {
+            }
+            if ("manual".equals(existingSource)) {
+                return false;
+            }
         }
         jdbc.update("""
                 INSERT INTO asset_attrs(asset_id, `key`, `value`, source, updated_at, updated_by)
-                VALUES(?,?,?,?,?,'')
-                ON DUPLICATE KEY UPDATE `value`=VALUES(`value`), updated_at=VALUES(updated_at)
-                """, assetId, key, value == null ? "" : value, source, now);
+                VALUES(?,?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE `value`=VALUES(`value`), updated_at=VALUES(updated_at),
+                  updated_by=VALUES(updated_by)
+                """, assetId, key, value == null ? "" : value, source, now, actor == null ? "" : actor);
         return true;
     }
 
@@ -202,7 +261,7 @@ public class AssetStore {
         }
     }
 
-    /** 按 ID 读取资产（含属性、忽略状态与最近发现时间），不存在返回 null。 */
+    /** 按 ID 读取资产（含属性、标签、忽略状态与最近发现时间），不存在返回 null。 */
     public Asset get(long id) {
         try {
             Asset a = jdbc.queryForObject("""
@@ -220,10 +279,36 @@ public class AssetStore {
                 return x;
             }, id);
             if (a == null) return null;
-            a.attrs = attrs(id);
-            jdbc.query("SELECT reason FROM asset_ignored WHERE asset_id=?", rs -> {
+            List<Asset.AttrDetail> details = new ArrayList<>();
+            Map<String, String> discovery = new LinkedHashMap<>();
+            Map<String, String> manual = new LinkedHashMap<>();
+            jdbc.query("""
+                    SELECT `key`, `value`, source, updated_at, updated_by
+                    FROM asset_attrs WHERE asset_id=? ORDER BY `key`, source
+                    """, rs -> {
+                Asset.AttrDetail d = new Asset.AttrDetail();
+                d.key = rs.getString("key");
+                d.value = rs.getString("value");
+                d.source = rs.getString("source");
+                d.updatedAt = rs.getLong("updated_at");
+                d.updatedBy = rs.getString("updated_by");
+                details.add(d);
+                if ("manual".equals(d.source)) {
+                    manual.put(d.key, d.value);
+                } else if ("discovery".equals(d.source)) {
+                    discovery.put(d.key, d.value);
+                }
+            }, id);
+            a.attrDetails = details;
+            Map<String, String> effective = new LinkedHashMap<>(discovery);
+            effective.putAll(manual);
+            a.attrs = effective;
+            a.labels = labelsOf(id, effective);
+            jdbc.query("SELECT reason, ignored_by, ignored_at FROM asset_ignored WHERE asset_id=?", rs -> {
                 a.ignored = true;
                 a.ignoreReason = rs.getString(1);
+                a.ignoredBy = rs.getString(2);
+                a.ignoredAt = rs.getLong(3);
             }, id);
             try {
                 a.lastSeenAt = jdbc.queryForObject("SELECT last_seen_at FROM asset_seen WHERE asset_id=?", Long.class, id);
@@ -235,10 +320,24 @@ public class AssetStore {
         }
     }
 
-    /** 读取资产全部属性（按 key 排序）。 */
+    /** 读取资产标签：以 asset_labels 为准，旧版 label.<key> 属性仅在未维护同名标签时兜底。 */
+    private Map<String, String> labelsOf(long id, Map<String, String> effectiveAttrs) {
+        Map<String, String> out = new LinkedHashMap<>();
+        jdbc.query("SELECT `key`, `value` FROM asset_labels WHERE asset_id=? ORDER BY `key`", rs -> {
+            out.put(rs.getString(1), rs.getString(2));
+        }, id);
+        for (Map.Entry<String, String> e : effectiveAttrs.entrySet()) {
+            if (e.getKey().startsWith("label.") && e.getKey().length() > 6) {
+                out.putIfAbsent(e.getKey().substring(6), e.getValue());
+            }
+        }
+        return out;
+    }
+
+    /** 读取资产全部属性生效值（人工优先，按 key 排序）。 */
     public Map<String, String> attrs(long id) {
         Map<String, String> out = new LinkedHashMap<>();
-        jdbc.query("SELECT `key`, `value` FROM asset_attrs WHERE asset_id=? ORDER BY `key`",
+        jdbc.query("SELECT `key`, `value` FROM asset_attrs WHERE asset_id=? ORDER BY `key`, source",
                 rs -> {
                     out.put(rs.getString(1), rs.getString(2));
                 }, id);
@@ -342,17 +441,19 @@ public class AssetStore {
         return out;
     }
 
-    /** 忽略资产（重复忽略则更新原因与操作者）。 */
-    public void ignore(long id, String reason, String actor) {
+    /** 忽略资产（重复忽略则更新原因与操作者），返回最新资产。 */
+    public Asset ignore(long id, String reason, String actor) {
         jdbc.update("""
                 INSERT INTO asset_ignored(asset_id, reason, ignored_by, ignored_at) VALUES(?,?,?,?)
                 ON DUPLICATE KEY UPDATE reason=VALUES(reason), ignored_by=VALUES(ignored_by), ignored_at=VALUES(ignored_at)
                 """, id, reason == null ? "" : reason, actor == null ? "" : actor, System.currentTimeMillis());
+        return get(id);
     }
 
-    /** 取消忽略资产。 */
-    public void restore(long id) {
+    /** 取消忽略资产，返回最新资产。 */
+    public Asset restore(long id) {
         jdbc.update("DELETE FROM asset_ignored WHERE asset_id=?", id);
+        return get(id);
     }
 
     /** 返回资产类型清单（内置优先，再按 key 排序）。 */
@@ -405,14 +506,16 @@ public class AssetStore {
         return out;
     }
 
-    /** 资产近期变更，按时间倒序。 */
+    /** 资产近期变更，按时间倒序（含记录 ID 与操作关联 ID）。 */
     public List<Map<String, Object>> history(long assetId, int limit) {
-        int n = Math.max(1, Math.min(limit <= 0 ? 20 : limit, 100));
+        int n = limit <= 0 ? 200 : Math.min(limit, 1000);
         return jdbc.query("""
-                SELECT field, old_value, new_value, source, actor, kind, at
+                SELECT id, request_id, field, old_value, new_value, source, actor, kind, at
                 FROM asset_changes WHERE asset_id=? ORDER BY at DESC, id DESC LIMIT ?
                 """, (rs, i) -> {
             Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", rs.getLong("id"));
+            m.put("requestId", rs.getString("request_id"));
             m.put("field", rs.getString("field"));
             m.put("old", rs.getString("old_value"));
             m.put("new", rs.getString("new_value"));
@@ -422,6 +525,811 @@ public class AssetStore {
             m.put("at", rs.getLong("at"));
             return m;
         }, assetId, n);
+    }
+
+    // ---- 资产台账增强：筛选、标签、人工维护、生命周期与类型模型 ----
+
+    /** 资产列表筛选条件；nodes/labelSelectors 为授权范围三态（null 不限制，空列表恒假）。 */
+    public static class AssetFilter {
+        /** 类型 key。 */
+        public String typeKey = "";
+        /** 排除的类型列表（默认排除短命对象）。 */
+        public List<String> excludeTypes;
+        /** 单节点精确筛选。 */
+        public String node = "";
+        /** 关键词（匹配名称、自然键与属性值）。 */
+        public String keyword = "";
+        /** 授权节点范围。 */
+        public List<String> nodes;
+        /** 来源筛选（auto / manual / mixed）。 */
+        public String source = "";
+        /** 状态筛选（online / missing / archived）。 */
+        public String status = "";
+        /** 失联判定分界时刻（毫秒）。 */
+        public long staleBefore;
+        /** 只返回无责任人资产。 */
+        public boolean ownerMissing;
+        /** 只返回存在人工与采集冲突的资产。 */
+        public boolean conflict;
+        /** 已忽略资产可见性（空/with/only）。 */
+        public String ignored = "";
+        /** 标签筛选（key 或 key:value）。 */
+        public String label = "";
+        /** 授权业务标签范围。 */
+        public List<LabelSelector> labelSelectors;
+        /** 页大小。 */
+        public int limit;
+        /** 偏移量。 */
+        public int offset;
+
+        /** 复制筛选条件，便于统计时局部改写。 */
+        AssetFilter copy() {
+            AssetFilter c = new AssetFilter();
+            c.typeKey = typeKey;
+            c.excludeTypes = excludeTypes;
+            c.node = node;
+            c.keyword = keyword;
+            c.nodes = nodes;
+            c.source = source;
+            c.status = status;
+            c.staleBefore = staleBefore;
+            c.ownerMissing = ownerMissing;
+            c.conflict = conflict;
+            c.ignored = ignored;
+            c.label = label;
+            c.labelSelectors = labelSelectors;
+            c.limit = limit;
+            c.offset = offset;
+            return c;
+        }
+    }
+
+    /** 台账健康度统计：总数 / 失联 / 无责任人 / 冲突 / 窗口内变更 / 已忽略。 */
+    public record Stats(int total, int missing, int noOwner, int conflict, int changes, int ignored) {
+    }
+
+    /** 类型模型写入未知类型时抛出（接口层映射为 404）。 */
+    public static class TypeNotFoundException extends RuntimeException {
+        /** 创建异常。 */
+        public TypeNotFoundException(String message) {
+            super(message);
+        }
+    }
+
+    /** 判断人工是否维护过该标签（人工标签 updated_by 非空，采集同步为空串）。 */
+    private boolean manualLabelExists(long assetId, String key) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM asset_labels WHERE asset_id=? AND `key`=? AND updated_by<>''",
+                Integer.class, assetId, key);
+        return n != null && n > 0;
+    }
+
+    /** 写入/覆盖一条标签（不写变更历史，由调用方决定是否记录）。 */
+    private void setLabelRow(long assetId, String key, String value, long at, String actor) {
+        jdbc.update("""
+                INSERT INTO asset_labels(asset_id, `key`, `value`, updated_at, updated_by)
+                VALUES(?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE `value`=VALUES(`value`), updated_at=VALUES(updated_at),
+                  updated_by=VALUES(updated_by)
+                """, assetId, key, value == null ? "" : value, at, actor == null ? "" : actor);
+    }
+
+    /** 构造资产查询 WHERE 条件；列表、计数、摘要、类型模型共用同一套口径。 */
+    private static Where assetWhere(String alias, AssetFilter f) {
+        AssetFilter x = f == null ? new AssetFilter() : f;
+        StringBuilder q = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (x.typeKey != null && !x.typeKey.isBlank()) {
+            q.append(" AND ").append(alias).append(".type_key=?");
+            args.add(x.typeKey.trim());
+        }
+        if (x.excludeTypes != null && !x.excludeTypes.isEmpty()) {
+            q.append(" AND ").append(alias).append(".type_key NOT IN (");
+            for (int i = 0; i < x.excludeTypes.size(); i++) {
+                q.append(i == 0 ? "?" : ",?");
+                args.add(x.excludeTypes.get(i));
+            }
+            q.append(")");
+        }
+        if (x.node != null && !x.node.isBlank()) {
+            q.append(" AND ").append(alias).append(".node=?");
+            args.add(x.node.trim());
+        }
+        if (x.keyword != null && !x.keyword.isBlank()) {
+            String like = "%" + x.keyword.trim() + "%";
+            q.append(" AND (").append(alias).append(".natural_key LIKE ? OR ").append(alias)
+                    .append(".name LIKE ? OR EXISTS (SELECT 1 FROM asset_attrs v WHERE v.asset_id=")
+                    .append(alias).append(".id AND v.`value` LIKE ?))");
+            args.add(like);
+            args.add(like);
+            args.add(like);
+        }
+        if (IGNORED_ONLY.equals(x.ignored)) {
+            q.append(" AND EXISTS (SELECT 1 FROM asset_ignored ig WHERE ig.asset_id=").append(alias).append(".id)");
+        } else if (!IGNORED_WITH.equals(x.ignored)) {
+            q.append(" AND NOT EXISTS (SELECT 1 FROM asset_ignored ig WHERE ig.asset_id=").append(alias).append(".id)");
+        }
+        if (x.label != null && !x.label.isBlank()) {
+            String lb = x.label.trim();
+            int sep = lb.indexOf(':');
+            String key = sep >= 0 ? lb.substring(0, sep).trim() : lb;
+            String value = sep >= 0 ? lb.substring(sep + 1).trim() : "";
+            if (!key.isEmpty()) {
+                if (!value.isEmpty()) {
+                    q.append(" AND (EXISTS (SELECT 1 FROM asset_labels l WHERE l.asset_id=").append(alias)
+                            .append(".id AND l.`key`=? AND l.`value`=?) OR (NOT EXISTS (SELECT 1 FROM asset_labels l0 WHERE l0.asset_id=")
+                            .append(alias).append(".id AND l0.`key`=?) AND EXISTS (SELECT 1 FROM asset_attrs lv WHERE lv.asset_id=")
+                            .append(alias).append(".id AND lv.`key`=? AND lv.`value`=?)))");
+                    args.add(key);
+                    args.add(value);
+                    args.add(key);
+                    args.add("label." + key);
+                    args.add(value);
+                } else {
+                    q.append(" AND (EXISTS (SELECT 1 FROM asset_labels l WHERE l.asset_id=").append(alias)
+                            .append(".id AND l.`key`=?) OR (NOT EXISTS (SELECT 1 FROM asset_labels l0 WHERE l0.asset_id=")
+                            .append(alias).append(".id AND l0.`key`=?) AND EXISTS (SELECT 1 FROM asset_attrs lv WHERE lv.asset_id=")
+                            .append(alias).append(".id AND lv.`key`=?)))");
+                    args.add(key);
+                    args.add(key);
+                    args.add("label." + key);
+                }
+            }
+        }
+        if (x.labelSelectors != null) {
+            if (x.labelSelectors.isEmpty()) {
+                return new Where(" WHERE 1=0", List.of());
+            }
+            StringBuilder parts = new StringBuilder();
+            for (int i = 0; i < x.labelSelectors.size(); i++) {
+                LabelSelector sel = x.labelSelectors.get(i);
+                String key = sel.key() == null ? "" : sel.key().trim();
+                String value = sel.value() == null ? "" : sel.value();
+                if (i > 0) {
+                    parts.append(" OR ");
+                }
+                parts.append("(EXISTS (SELECT 1 FROM asset_labels l WHERE l.asset_id=").append(alias)
+                        .append(".id AND l.`key`=? AND l.`value`=?) OR (NOT EXISTS (SELECT 1 FROM asset_labels l0 WHERE l0.asset_id=")
+                        .append(alias).append(".id AND l0.`key`=?) AND EXISTS (SELECT 1 FROM asset_attrs lv WHERE lv.asset_id=")
+                        .append(alias).append(".id AND lv.`key`=? AND lv.`value`=?)))");
+                args.add(key);
+                args.add(value);
+                args.add(key);
+                args.add("label." + key);
+                args.add(value);
+            }
+            q.append(" AND (").append(parts).append(")");
+        }
+        if ("archived".equals(x.status)) {
+            q.append(" AND NOT EXISTS (SELECT 1 FROM asset_attrs d WHERE d.asset_id=").append(alias)
+                    .append(".id AND d.source='discovery')");
+        } else if ("missing".equals(x.status)) {
+            q.append(" AND (SELECT se.last_seen_at FROM asset_seen se WHERE se.asset_id=").append(alias)
+                    .append(".id) < ?");
+            args.add(x.staleBefore);
+        } else if ("online".equals(x.status)) {
+            q.append(" AND (SELECT se.last_seen_at FROM asset_seen se WHERE se.asset_id=").append(alias)
+                    .append(".id) >= ?");
+            args.add(x.staleBefore);
+        }
+        if ("auto".equals(x.source)) {
+            q.append(" AND NOT ").append(hasManualExpr(alias));
+        } else if ("mixed".equals(x.source)) {
+            q.append(" AND ").append(conflictExpr(alias));
+        } else if ("manual".equals(x.source)) {
+            q.append(" AND ").append(hasManualExpr(alias)).append(" AND NOT ").append(conflictExpr(alias));
+        }
+        if (x.ownerMissing) {
+            q.append(ownerMissingCond(alias));
+        }
+        if (x.conflict) {
+            q.append(conflictCond(alias));
+        }
+        if (x.nodes != null) {
+            if (x.nodes.isEmpty()) {
+                return new Where(" WHERE 1=0", List.of());
+            }
+            q.append(" AND ").append(alias).append(".node IN (");
+            for (int i = 0; i < x.nodes.size(); i++) {
+                q.append(i == 0 ? "?" : ",?");
+                args.add(x.nodes.get(i));
+            }
+            q.append(")");
+        }
+        return new Where(q.toString(), args);
+    }
+
+    /** 以资产 alias 为基准的「存在人工值」条件表达式（不带 AND 前缀）。 */
+    private static String hasManualExpr(String alias) {
+        return "EXISTS (SELECT 1 FROM asset_attrs m WHERE m.asset_id=" + alias + ".id AND m.source='manual')";
+    }
+
+    /** 以资产 alias 为基准的「人工与采集同字段并存」条件表达式（不带 AND 前缀）。 */
+    private static String conflictExpr(String alias) {
+        return "EXISTS (SELECT 1 FROM asset_attrs m WHERE m.asset_id=" + alias + ".id AND m.source='manual'"
+                + " AND EXISTS (SELECT 1 FROM asset_attrs d WHERE d.asset_id=m.asset_id"
+                + " AND d.`key`=m.`key` AND d.source='discovery'))";
+    }
+
+    /** 以资产 alias 为基准的「人工与采集同字段并存」条件片段（带 AND 前缀）。 */
+    private static String conflictCond(String alias) {
+        return " AND " + conflictExpr(alias);
+    }
+
+    /** 以资产 alias 为基准的「人工未指派责任人」条件片段。 */
+    private static String ownerMissingCond(String alias) {
+        return " AND NOT EXISTS (SELECT 1 FROM asset_attrs o WHERE o.asset_id=" + alias + ".id"
+                + " AND o.source='manual' AND o.`key`='owner' AND TRIM(o.`value`) <> '')";
+    }
+
+    /** 按筛选条件统计资产数（忽略分页）。 */
+    public int countFiltered(AssetFilter f) {
+        Where w = assetWhere("a", f);
+        return countBy(jdbc, "SELECT COUNT(*) FROM assets a" + w.sql(), new ArrayList<>(w.args()));
+    }
+
+    /** 按筛选条件分页查询资产（按类型 + 自然键稳定排序）。 */
+    public List<Asset> listFiltered(AssetFilter f) {
+        AssetFilter x = f == null ? new AssetFilter() : f;
+        Where w = assetWhere("a2", x);
+        int limit = x.limit <= 0 ? DEFAULT_LIST_LIMIT : Math.min(x.limit, MAX_LIST_LIMIT);
+        int offset = Math.max(x.offset, 0);
+        List<Object> args = new ArrayList<>(w.args());
+        args.add(limit);
+        args.add(offset);
+        List<Long> ids = jdbc.queryForList("SELECT a2.id FROM assets a2" + w.sql()
+                + " ORDER BY a2.type_key, a2.natural_key LIMIT ? OFFSET ?", Long.class, args.toArray());
+        List<Asset> out = new ArrayList<>();
+        for (Long id : ids) {
+            Asset a = get(id);
+            if (a != null) {
+                out.add(a);
+            }
+        }
+        return out;
+    }
+
+    /** 按筛选条件取全部资产（不分页，导出使用）。 */
+    public List<Asset> listAll(AssetFilter f) {
+        Where w = assetWhere("a2", f);
+        List<Long> ids = jdbc.queryForList("SELECT a2.id FROM assets a2" + w.sql()
+                + " ORDER BY a2.type_key, a2.natural_key", Long.class, w.args().toArray());
+        List<Asset> out = new ArrayList<>();
+        for (Long id : ids) {
+            Asset a = get(id);
+            if (a != null) {
+                out.add(a);
+            }
+        }
+        return out;
+    }
+
+    /** 台账健康度摘要：与列表共用同一套筛选条件。 */
+    public Stats stats(AssetFilter f, long changesSince) {
+        AssetFilter x = f == null ? new AssetFilter() : f;
+        Where base = assetWhere("a", x);
+        List<Object> baseArgs = new ArrayList<>(base.args());
+        int total = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + base.sql(), new ArrayList<>(baseArgs));
+
+        List<Object> missArgs = new ArrayList<>(baseArgs);
+        missArgs.add(x.staleBefore);
+        int missing = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + base.sql()
+                + " AND (SELECT se.last_seen_at FROM asset_seen se WHERE se.asset_id=a.id) < ?", missArgs);
+        int noOwner = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + base.sql()
+                + ownerMissingCond("a"), new ArrayList<>(baseArgs));
+        int conflict = countBy(jdbc, "SELECT COUNT(*) FROM assets a" + base.sql()
+                + conflictCond("a"), new ArrayList<>(baseArgs));
+
+        AssetFilter onlyIgnored = x.copy();
+        onlyIgnored.ignored = IGNORED_ONLY;
+        onlyIgnored.limit = 0;
+        onlyIgnored.offset = 0;
+        int ignored = countFiltered(onlyIgnored);
+
+        int changes = 0;
+        if (changesSince > 0) {
+            List<Object> changeArgs = new ArrayList<>(baseArgs);
+            changeArgs.add(changesSince);
+            changes = countBy(jdbc, "SELECT COUNT(*) FROM asset_changes c JOIN assets a ON a.id=c.asset_id"
+                    + base.sql() + " AND c.at >= ?", changeArgs);
+        }
+        return new Stats(total, missing, noOwner, conflict, changes, ignored);
+    }
+
+    /** 取某标签键的候选取值（去重、有序），按节点与业务标签范围收窄。 */
+    public List<String> distinctLabelValues(String key, List<String> nodes, List<LabelSelector> selectors) {
+        String k = key == null ? "" : key.trim();
+        if (k.isEmpty()) {
+            return List.of();
+        }
+        if (selectors != null && selectors.isEmpty()) {
+            return List.of();
+        }
+        if (nodes != null && nodes.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder sql = new StringBuilder("""
+                SELECT DISTINCT x.`value` FROM (
+                    SELECT asset_id, `value` FROM asset_labels WHERE `key`=?
+                    UNION ALL
+                    SELECT asset_id, `value` FROM asset_attrs WHERE `key`=?
+                ) x JOIN assets a ON a.id=x.asset_id WHERE 1=1
+                """);
+        List<Object> args = new ArrayList<>();
+        args.add(k);
+        args.add("label." + k);
+        if (nodes != null) {
+            sql.append(" AND a.node IN (");
+            for (int i = 0; i < nodes.size(); i++) {
+                sql.append(i == 0 ? "?" : ",?");
+                args.add(nodes.get(i));
+            }
+            sql.append(")");
+        }
+        if (selectors != null && !selectors.isEmpty()) {
+            sql.append(" AND (");
+            for (int i = 0; i < selectors.size(); i++) {
+                LabelSelector sel = selectors.get(i);
+                String sk = sel.key() == null ? "" : sel.key().trim();
+                String sv = sel.value() == null ? "" : sel.value();
+                if (i > 0) {
+                    sql.append(" OR ");
+                }
+                sql.append("(EXISTS (SELECT 1 FROM asset_labels l WHERE l.asset_id=a.id AND l.`key`=? AND l.`value`=?)")
+                        .append(" OR (NOT EXISTS (SELECT 1 FROM asset_labels l0 WHERE l0.asset_id=a.id AND l0.`key`=?)")
+                        .append(" AND EXISTS (SELECT 1 FROM asset_attrs lv WHERE lv.asset_id=a.id AND lv.`key`=? AND lv.`value`=?)))");
+                args.add(sk);
+                args.add(sv);
+                args.add(sk);
+                args.add("label." + sk);
+                args.add(sv);
+            }
+            sql.append(")");
+        }
+        sql.append(" ORDER BY x.`value`");
+        return jdbc.queryForList(sql.toString(), String.class, args.toArray());
+    }
+
+    /** 判断资产类型是否已注册。 */
+    public boolean typeExists(String key) {
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM asset_types WHERE `key`=?",
+                Integer.class, key == null ? "" : key.trim());
+        return n != null && n > 0;
+    }
+
+    /** 读取类型模型 schema（坏数据按空模型降级）。 */
+    private AssetTypeSchema schemaOfType(String typeKey) {
+        try {
+            String raw = jdbc.queryForObject("SELECT `schema` FROM asset_types WHERE `key`=?",
+                    String.class, typeKey);
+            return AssetTypeSchema.decode(raw);
+        } catch (RuntimeException e) {
+            return new AssetTypeSchema();
+        }
+    }
+
+    /** 按类型属性字典校验人工值；未配置字典的字段直接放行。 */
+    private void validateManualAttrs(String typeKey, Map<String, String> attrs) {
+        if (attrs == null || attrs.isEmpty()) {
+            return;
+        }
+        AssetTypeSchema schema = schemaOfType(typeKey);
+        if (schema.attrMeta == null || schema.attrMeta.isEmpty()) {
+            return;
+        }
+        List<String> keys = new ArrayList<>(attrs.keySet());
+        Collections.sort(keys);
+        for (String key : keys) {
+            AssetTypeSchema.AttrMeta meta = schema.attrMeta.get(key);
+            if (meta != null) {
+                AssetTypeSchema.validateAttrValue(key, meta, attrs.get(key));
+            }
+        }
+    }
+
+    /** 清洗人工属性：去首尾空白键、丢弃空键，值保持原样。 */
+    private static Map<String, String> cleanAttrs(Map<String, String> attrs) {
+        if (attrs == null || attrs.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : attrs.entrySet()) {
+            String key = e.getKey() == null ? "" : e.getKey().trim();
+            if (!key.isEmpty()) {
+                out.put(key, e.getValue() == null ? "" : e.getValue());
+            }
+        }
+        return out;
+    }
+
+    /** 清洗恢复字段列表：去空白、去空项、去重并保持顺序。 */
+    private static List<String> cleanResetKeys(List<String> keys) {
+        List<String> out = new ArrayList<>();
+        if (keys == null) {
+            return out;
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String key : keys) {
+            String k = key == null ? "" : key.trim();
+            if (!k.isEmpty() && seen.add(k)) {
+                out.add(k);
+            }
+        }
+        return out;
+    }
+
+    /** 人工新建资产：写入 manual 来源属性与 initial 变更；重复键抛 IllegalStateException。 */
+    public Asset createManual(String typeKey, String naturalKey, String name, String node,
+                              Map<String, String> attrs, String actor, String requestId) {
+        String type = typeKey == null ? "" : typeKey.trim();
+        String key = naturalKey == null ? "" : naturalKey.trim();
+        if (type.isEmpty() || key.isEmpty()) {
+            throw new IllegalArgumentException("资产类型与自然键不能为空");
+        }
+        if (!typeExists(type)) {
+            throw new IllegalArgumentException("资产类型 \"" + type + "\" 未注册");
+        }
+        if (findId(type, key) != null) {
+            throw new IllegalStateException("该资产已存在，请改用更新接口");
+        }
+        Map<String, String> clean = cleanAttrs(attrs);
+        validateManualAttrs(type, clean);
+        long now = System.currentTimeMillis();
+        String safeName = name == null ? "" : name.trim();
+        String safeNode = node == null ? "" : node.trim();
+        KeyHolder kh = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO assets(type_key, natural_key, name, node, created_at, updated_at)
+                    VALUES(?,?,?,?,?,?)
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, type);
+            ps.setString(2, key);
+            ps.setString(3, safeName);
+            ps.setString(4, safeNode);
+            ps.setLong(5, now);
+            ps.setLong(6, now);
+            return ps;
+        }, kh);
+        Number generated = kh.getKey();
+        long id = generated == null ? findId(type, key) : generated.longValue();
+        for (Map.Entry<String, String> e : clean.entrySet()) {
+            upsertAttr(id, e.getKey(), e.getValue(), "manual", now, actor);
+        }
+        appendChange(id, "asset", "", key, "manual", actor, "initial", now, requestId);
+        return get(id);
+    }
+
+    /** 删除指定字段的人工值并逐字段记录变更，返回实际删除条数。 */
+    private int deleteManualAttrs(long assetId, List<String> keys, long now, String actor, String requestId) {
+        int removed = 0;
+        for (String key : keys) {
+            String old = manualValue(assetId, key);
+            if (old == null) {
+                continue;
+            }
+            jdbc.update("DELETE FROM asset_attrs WHERE asset_id=? AND `key`=? AND source='manual'",
+                    assetId, key);
+            appendChange(assetId, key, old, "", "manual", actor, "update", now, requestId);
+            removed++;
+        }
+        return removed;
+    }
+
+    /** 查询某字段人工值，不存在返回 null。 */
+    private String manualValue(long assetId, String key) {
+        try {
+            return jdbc.queryForObject(
+                    "SELECT `value` FROM asset_attrs WHERE asset_id=? AND `key`=? AND source='manual'",
+                    String.class, assetId, key);
+        } catch (EmptyResultDataAccessException e) {
+            return null;
+        }
+    }
+
+    /** 人工维护已有资产：先恢复 resetAttrs 指定字段，再写入名称与属性人工值。 */
+    public Asset updateManual(long id, String name, Map<String, String> attrs,
+                              List<String> resetKeys, String actor, String requestId) {
+        Asset current = get(id);
+        if (current == null) {
+            throw new IllegalArgumentException("资产不存在");
+        }
+        Map<String, String> clean = cleanAttrs(attrs);
+        validateManualAttrs(current.typeKey, clean);
+        List<String> reset = cleanResetKeys(resetKeys);
+        long now = System.currentTimeMillis();
+        boolean changed = false;
+        if (!reset.isEmpty()) {
+            int removed = deleteManualAttrs(id, reset, now, actor, requestId);
+            if (removed == 0) {
+                throw new IllegalArgumentException("这些字段没有人工值，无需恢复");
+            }
+            changed = true;
+        }
+        String nextName = current.name == null ? "" : current.name;
+        String candidate = name == null ? "" : name.trim();
+        if (!candidate.isEmpty() && !sameValue(current.name, candidate)) {
+            appendChange(id, "name", current.name == null ? "" : current.name, candidate,
+                    "manual", actor, "update", now, requestId);
+            nextName = candidate;
+            changed = true;
+        }
+        List<String> keys = new ArrayList<>(clean.keySet());
+        Collections.sort(keys);
+        for (String key : keys) {
+            String value = clean.get(key);
+            String old = manualValue(id, key);
+            if (old != null && sameValue(old, value)) {
+                continue;
+            }
+            upsertAttr(id, key, value, "manual", now, actor);
+            appendChange(id, key, old == null ? "" : old, value, "manual", actor, "update", now, requestId);
+            changed = true;
+        }
+        if (changed) {
+            jdbc.update("UPDATE assets SET name=?, updated_at=? WHERE id=?", nextName, now, id);
+        }
+        return get(id);
+    }
+
+    /** 维护资产标签：写入/覆盖 labels 并删除 remove 中的键，逐项记录变更历史。 */
+    public Asset setLabels(long assetId, Map<String, String> labels, List<String> remove,
+                           String actor, String requestId) {
+        Asset current = get(assetId);
+        if (current == null) {
+            throw new IllegalArgumentException("资产不存在");
+        }
+        Map<String, String> clean = new LinkedHashMap<>();
+        if (labels != null) {
+            for (Map.Entry<String, String> e : labels.entrySet()) {
+                String k = e.getKey() == null ? "" : e.getKey().trim();
+                if (k.isEmpty()) {
+                    throw new IllegalArgumentException("标签键不能为空");
+                }
+                clean.put(k, e.getValue() == null ? "" : e.getValue().trim());
+            }
+        }
+        List<String> removeKeys = new ArrayList<>();
+        Set<String> removeSeen = new LinkedHashSet<>();
+        if (remove != null) {
+            for (String raw : remove) {
+                String k = raw == null ? "" : raw.trim();
+                if (k.isEmpty()) {
+                    continue;
+                }
+                if (clean.containsKey(k)) {
+                    throw new IllegalArgumentException("标签 " + k + " 同时出现在写入与删除中");
+                }
+                if (removeSeen.add(k)) {
+                    removeKeys.add(k);
+                }
+            }
+        }
+        Collections.sort(removeKeys);
+        List<String> setKeys = new ArrayList<>(clean.keySet());
+        Collections.sort(setKeys);
+        long now = System.currentTimeMillis();
+        for (String k : removeKeys) {
+            if (!current.labels.containsKey(k)) {
+                continue;
+            }
+            String old = current.labels.get(k);
+            jdbc.update("DELETE FROM asset_labels WHERE asset_id=? AND `key`=?", assetId, k);
+            jdbc.update("DELETE FROM asset_attrs WHERE asset_id=? AND `key`=?", assetId, "label." + k);
+            appendChange(assetId, "label:" + k, old, "", "manual", actor, "update", now, requestId);
+        }
+        for (String k : setKeys) {
+            String value = clean.get(k);
+            boolean exists = current.labels.containsKey(k);
+            String old = current.labels.get(k);
+            if (exists && sameValue(old, value)) {
+                continue;
+            }
+            setLabelRow(assetId, k, value, now, actor);
+            jdbc.update("DELETE FROM asset_attrs WHERE asset_id=? AND `key`=?", assetId, "label." + k);
+            appendChange(assetId, "label:" + k, exists && old != null ? old : "", value,
+                    "manual", actor, "update", now, requestId);
+        }
+        jdbc.update("UPDATE assets SET updated_at=? WHERE id=?", now, assetId);
+        return get(assetId);
+    }
+
+    /** 彻底删除纯人工建档资产并清理属性/标签/关系/变更/快照；返回是否清除了类型标杆。 */
+    public boolean purge(long id) {
+        Asset asset = get(id);
+        if (asset == null) {
+            throw new IllegalArgumentException("资产不存在");
+        }
+        if (asset.hasDiscovery()) {
+            throw new IllegalStateException(
+                    "该资产由采集自动发现（" + asset.naturalKey + "），删除后会被下一轮上报重建；如需从台账隐藏请改用「忽略」");
+        }
+        boolean baselineCleared = false;
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT type_key, asset_id FROM inspect_baselines WHERE type_key=? AND asset_id=?",
+                    asset.typeKey, id);
+            if (!rows.isEmpty()) {
+                jdbc.update("DELETE FROM inspect_baselines WHERE type_key=?", asset.typeKey);
+                baselineCleared = true;
+            }
+        } catch (RuntimeException ignored) {
+            // 巡检表未创建时无需清标杆
+        }
+        try {
+            jdbc.update("DELETE FROM snapshot_fields WHERE snapshot_id IN (SELECT id FROM snapshots WHERE asset_id=?)", id);
+            jdbc.update("DELETE FROM snapshots WHERE asset_id=?", id);
+        } catch (RuntimeException ignored) {
+            // 快照表未创建时跳过
+        }
+        jdbc.update("DELETE FROM asset_attrs WHERE asset_id=?", id);
+        jdbc.update("DELETE FROM asset_labels WHERE asset_id=?", id);
+        jdbc.update("DELETE FROM asset_ignored WHERE asset_id=?", id);
+        jdbc.update("DELETE FROM asset_seen WHERE asset_id=?", id);
+        jdbc.update("DELETE FROM asset_changes WHERE asset_id=?", id);
+        jdbc.update("DELETE FROM asset_links WHERE from_id=? OR to_id=?", id, id);
+        jdbc.update("DELETE FROM assets WHERE id=?", id);
+        return baselineCleared;
+    }
+
+    /** 读取配置项模型：类型 + 字段画像（按可见范围统计，不泄露属性值）。 */
+    public List<Map<String, Object>> typeModels(AssetFilter scope, List<String> nodes) {
+        AssetFilter f = scope == null ? new AssetFilter() : scope;
+        Where where = assetWhere("a", f);
+
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        jdbc.query("SELECT a.type_key, COUNT(*) FROM assets a" + where.sql() + " GROUP BY a.type_key",
+                rs -> {
+                    counts.put(rs.getString(1), rs.getInt(2));
+                }, where.args().toArray());
+
+        Map<String, List<Map<String, Object>>> attrsByType = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT a.type_key, t.`key`, COUNT(DISTINCT a.id),
+                       SUM(CASE WHEN t.source='discovery' THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN t.source='manual' THEN 1 ELSE 0 END)
+                FROM assets a JOIN asset_attrs t ON t.asset_id=a.id
+                """ + where.sql() + """
+                 GROUP BY a.type_key, t.`key` ORDER BY a.type_key, t.`key` LIMIT 2000
+                """, rs -> {
+            Map<String, Object> stat = new LinkedHashMap<>();
+            stat.put("key", rs.getString(2));
+            stat.put("assets", rs.getInt(3));
+            stat.put("discovery", rs.getInt(4));
+            stat.put("manual", rs.getInt(5));
+            attrsByType.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(stat);
+        }, where.args().toArray());
+
+        Map<String, Map<String, Object>> baselines = new LinkedHashMap<>();
+        try {
+            String sql = "SELECT b.type_key, b.asset_id, b.asset_key FROM inspect_baselines b"
+                    + " JOIN assets a ON a.id=b.asset_id";
+            List<Object> args = new ArrayList<>();
+            if (nodes != null) {
+                if (nodes.isEmpty()) {
+                    sql += " WHERE 1=0";
+                } else {
+                    sql += " WHERE a.node IN (";
+                    for (int i = 0; i < nodes.size(); i++) {
+                        sql += i == 0 ? "?" : ",?";
+                        args.add(nodes.get(i));
+                    }
+                    sql += ")";
+                }
+            }
+            jdbc.query(sql, rs -> {
+                Map<String, Object> b = new LinkedHashMap<>();
+                b.put("assetId", rs.getLong("asset_id"));
+                b.put("assetKey", rs.getString("asset_key"));
+                baselines.put(rs.getString("type_key"), b);
+            }, args.toArray());
+        } catch (RuntimeException ignored) {
+            // 巡检表未创建时无标杆
+        }
+
+        List<Map<String, Object>> typeRows = jdbc.query(
+                "SELECT `key`, title, builtin, `schema` FROM asset_types ORDER BY `key`", (rs, i) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("key", rs.getString("key"));
+                    m.put("title", rs.getString("title"));
+                    m.put("builtin", rs.getInt("builtin") != 0);
+                    m.put("schemaRaw", rs.getString("schema"));
+                    return m;
+                });
+        Map<String, Integer> rank = new LinkedHashMap<>();
+        List<String> builtinOrder = List.of(TYPE_HOST, TYPE_MIDDLEWARE, TYPE_POD, TYPE_WORKLOAD,
+                TYPE_SERVICE, TYPE_MIDDLEWARE_CLUSTER);
+        for (int i = 0; i < builtinOrder.size(); i++) {
+            rank.put(builtinOrder.get(i), i);
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> row : typeRows) {
+            String key = (String) row.get("key");
+            int assetCount = counts.getOrDefault(key, 0);
+            List<Map<String, Object>> stats = attrsByType.getOrDefault(key, new ArrayList<>());
+            stats.sort((x, y) -> {
+                int cx = ((Number) x.get("assets")).intValue();
+                int cy = ((Number) y.get("assets")).intValue();
+                if (cx != cy) {
+                    return Integer.compare(cy, cx);
+                }
+                return String.valueOf(x.get("key")).compareTo(String.valueOf(y.get("key")));
+            });
+            boolean truncated = stats.size() > MAX_MODEL_ATTRS;
+            if (truncated) {
+                stats = new ArrayList<>(stats.subList(0, MAX_MODEL_ATTRS));
+            }
+            List<Map<String, Object>> attrViews = new ArrayList<>();
+            List<String> keys = new ArrayList<>();
+            for (Map<String, Object> st : stats) {
+                int n = ((Number) st.get("assets")).intValue();
+                Map<String, Object> av = new LinkedHashMap<>();
+                av.put("key", st.get("key"));
+                av.put("assets", n);
+                av.put("coverage", assetCount > 0 ? (double) n / assetCount : 0.0);
+                av.put("discovery", st.get("discovery"));
+                av.put("manual", st.get("manual"));
+                attrViews.add(av);
+                keys.add(String.valueOf(st.get("key")));
+            }
+            AssetTypeSchema schema = AssetTypeSchema.decode((String) row.get("schemaRaw"));
+            Map<String, Object> schemaView = new LinkedHashMap<>();
+            schemaView.put("runtimeFields", schema.effectiveRuntimeFields());
+            schemaView.put("runtimeFieldsDefault", schema.usesDefaultRuntimeFields());
+            schemaView.put("focusFields", schema.focusFields == null ? List.of() : schema.focusFields);
+            if (schema.attrMeta != null && !schema.attrMeta.isEmpty()) {
+                schemaView.put("attrMeta", schema.attrMeta);
+            }
+            Map<String, Object> model = new LinkedHashMap<>();
+            model.put("key", key);
+            model.put("title", row.get("title"));
+            model.put("builtin", row.get("builtin"));
+            model.put("ephemeral", EPHEMERAL_TYPES.contains(key));
+            model.put("assets", assetCount);
+            model.put("schema", schemaView);
+            if (baselines.containsKey(key)) {
+                model.put("baseline", baselines.get(key));
+            }
+            model.put("attrs", attrViews);
+            if (truncated) {
+                model.put("attrsTruncated", true);
+            }
+            List<List<String>> groups = AssetTypeSchema.synonymGroups(keys);
+            if (!groups.isEmpty()) {
+                model.put("synonymGroups", groups);
+            }
+            out.add(model);
+        }
+        out.sort((x, y) -> {
+            String kx = String.valueOf(x.get("key"));
+            String ky = String.valueOf(y.get("key"));
+            Integer rx = rank.get(kx);
+            Integer ry = rank.get(ky);
+            if ((rx != null) != (ry != null)) {
+                return rx != null ? -1 : 1;
+            }
+            if (rx != null && ry != null && !rx.equals(ry)) {
+                return Integer.compare(rx, ry);
+            }
+            return kx.compareTo(ky);
+        });
+        return out;
+    }
+
+    /** 保存类型模型（只改 schema 列）；未知类型抛 TypeNotFoundException，非法内容抛 IllegalArgumentException。 */
+    public void updateTypeModel(String typeKey, AssetTypeSchema raw) {
+        String key = typeKey == null ? "" : typeKey.trim();
+        if (key.isEmpty()) {
+            throw new IllegalArgumentException("缺少资产类型");
+        }
+        if (!typeExists(key)) {
+            throw new TypeNotFoundException("资产类型未注册: " + key);
+        }
+        AssetTypeSchema clean = AssetTypeSchema.validateAndClean(raw);
+        int rows = jdbc.update("UPDATE asset_types SET `schema`=? WHERE `key`=?", clean.toJson(), key);
+        if (rows == 0) {
+            throw new TypeNotFoundException("资产类型未注册: " + key);
+        }
     }
 
     /**
@@ -558,13 +1466,23 @@ public class AssetStore {
             StringBuilder parts = new StringBuilder();
             for (int i = 0; i < labels.size(); i++) {
                 LabelSelector sel = labels.get(i);
+                String key = sel.key() == null ? "" : sel.key();
+                String value = sel.value() == null ? "" : sel.value();
                 if (i > 0) parts.append(" OR ");
-                parts.append("(l.`key`=? AND l.`value`=?)");
-                args.add("label." + (sel.key() == null ? "" : sel.key()));
-                args.add(sel.value() == null ? "" : sel.value());
+                // 管理标签以 asset_labels 为准；旧版 label.<key> 属性仅在未维护同名标签时兜底。
+                parts.append("(EXISTS (SELECT 1 FROM asset_labels l WHERE l.asset_id=")
+                        .append(alias).append(".id AND l.`key`=? AND l.`value`=?)")
+                        .append(" OR (NOT EXISTS (SELECT 1 FROM asset_labels l0 WHERE l0.asset_id=")
+                        .append(alias).append(".id AND l0.`key`=?)")
+                        .append(" AND EXISTS (SELECT 1 FROM asset_attrs l WHERE l.asset_id=")
+                        .append(alias).append(".id AND l.`key`=? AND l.`value`=?)))");
+                args.add(key);
+                args.add(value);
+                args.add(key);
+                args.add("label." + key);
+                args.add(value);
             }
-            q.append(" AND EXISTS (SELECT 1 FROM asset_attrs l WHERE l.asset_id=")
-                    .append(alias).append(".id AND (").append(parts).append("))");
+            q.append(" AND (").append(parts).append(")");
         }
         if (onlyIgnored) {
             q.append(" AND EXISTS (SELECT 1 FROM asset_ignored ig WHERE ig.asset_id=")

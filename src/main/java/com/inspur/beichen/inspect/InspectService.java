@@ -269,7 +269,7 @@ public class InspectService {
         return assetAllowed(asset, selectors, limited);
     }
 
-    /** 判断资产是否命中任一业务标签选择器（未受限恒真）。 */
+    /** 业务标签维度：优先取管理标签 asset_labels，旧版 label.<key> 属性兜底。 */
     static boolean assetAllowed(Asset asset, List<Scope.AssetScope> selectors, boolean limited) {
         if (!limited) {
             return true;
@@ -278,7 +278,10 @@ public class InspectService {
             return false;
         }
         for (Scope.AssetScope selector : selectors) {
-            String value = asset.attrs == null ? null : asset.attrs.get("label." + selector.key);
+            String value = asset.labels == null ? null : asset.labels.get(selector.key);
+            if (value == null && asset.attrs != null) {
+                value = asset.attrs.get("label." + selector.key);
+            }
             if (selector.value.equals(value)) {
                 return true;
             }

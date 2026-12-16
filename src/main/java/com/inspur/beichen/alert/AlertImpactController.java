@@ -186,7 +186,7 @@ public class AlertImpactController {
         return assetAllowed(asset, principal);
     }
 
-    /** 业务标签维度：台账把标签存在 attrs 的 {@code label.<key>} 上。 */
+    /** 业务标签维度：优先取管理标签 asset_labels，旧版 label.<key> 属性兜底。 */
     private static boolean assetAllowed(Asset asset, AuthPrincipal principal) {
         if (principal.scope() == null || !principal.scope().limitsAssets()) {
             return true;
@@ -197,7 +197,10 @@ public class AlertImpactController {
             return false;
         }
         for (com.inspur.beichen.auth.Scope.AssetScope selector : selectors) {
-            String value = asset.attrs == null ? null : asset.attrs.get("label." + selector.key);
+            String value = asset.labels == null ? null : asset.labels.get(selector.key);
+            if (value == null && asset.attrs != null) {
+                value = asset.attrs.get("label." + selector.key);
+            }
             if (selector.value.equals(value)) {
                 return true;
             }

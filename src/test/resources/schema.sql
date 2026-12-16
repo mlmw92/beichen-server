@@ -142,6 +142,15 @@ CREATE TABLE IF NOT EXISTS asset_links (
     UNIQUE(from_id, to_id, kind)
 );
 
+CREATE TABLE IF NOT EXISTS asset_labels (
+    asset_id BIGINT NOT NULL,
+    `key` VARCHAR(128) NOT NULL,
+    `value` TEXT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    updated_by VARCHAR(128) NOT NULL DEFAULT '',
+    PRIMARY KEY(asset_id, `key`)
+);
+
 CREATE TABLE IF NOT EXISTS alert_acks (
     ack_key VARCHAR(512) PRIMARY KEY,
     rule VARCHAR(512) NOT NULL DEFAULT '',
