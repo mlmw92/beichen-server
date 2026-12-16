@@ -46,6 +46,7 @@ import com.inspur.beichen.ops.OpsService;
 import com.inspur.beichen.security.DefenseStore;
 import com.inspur.beichen.security.SecurityStore;
 import com.inspur.beichen.asset.AssetStore;
+import com.inspur.beichen.dashboard.DashboardStore;
 import com.inspur.beichen.inspect.InspectStore;
 import com.inspur.beichen.report.ReportController;
 import com.inspur.beichen.report.ReportGenerator;
@@ -368,6 +369,12 @@ public class BeichenBeans {
     @Bean
     public VictoriaLogsClient victoriaLogsClient(LegacyConfig cfg) {
         return new VictoriaLogsClient(cfg.logVictoriaLogs());
+    }
+
+    /** 自定义仪表盘配置存 config_documents（明文 YAML），与 Go 版共用命名空间 dashboards。 */
+    @Bean
+    public DashboardStore dashboardStore(ConfigDocumentStore documents) {
+        return new DashboardStore(documents);
     }
 
     /** 巡检报告生成器：报告目录默认取 {@code <dataDir>/reports}，可通过 reportDir 覆盖。 */
