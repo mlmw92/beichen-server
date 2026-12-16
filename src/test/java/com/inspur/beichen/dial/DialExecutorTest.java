@@ -10,7 +10,10 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.X509Certificate;
 import java.util.List;
+
+import javax.security.auth.x500.X500Principal;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -49,6 +52,29 @@ class DialExecutorTest {
     private static DialTask task(String type, String target) {
         return new DialTask("dt-1", "站点", type, target, 60, 2, 0, true, false,
                 "warning", List.of(), 0, 0);
+    }
+
+    @Test
+    void hostnameMatchesDnsIpWildcardAndCnFallback() throws Exception {
+        X509Certificate cert = org.mockito.Mockito.mock(X509Certificate.class);
+        org.mockito.Mockito.when(cert.getSubjectAlternativeNames()).thenReturn(List.of(
+                List.of(2, "localhost"), List.of(2, "*.example.com"), List.of(7, "127.0.0.1")));
+
+        assertTrue(DialExecutor.hostnameMatches(cert, "localhost"));
+        assertTrue(DialExecutor.hostnameMatches(cert, "LOCALHOST"));
+        assertTrue(DialExecutor.hostnameMatches(cert, "a.example.com"));
+        assertTrue(DialExecutor.hostnameMatches(cert, "127.0.0.1"));
+        assertFalse(DialExecutor.hostnameMatches(cert, "example.com"));
+        assertFalse(DialExecutor.hostnameMatches(cert, "a.b.example.com"));
+        assertFalse(DialExecutor.hostnameMatches(cert, "127.0.0.2"));
+        assertFalse(DialExecutor.hostnameMatches(cert, "other.test.com"));
+
+        X509Certificate legacy = org.mockito.Mockito.mock(X509Certificate.class);
+        org.mockito.Mockito.when(legacy.getSubjectAlternativeNames()).thenReturn(null);
+        org.mockito.Mockito.when(legacy.getSubjectX500Principal())
+                .thenReturn(new X500Principal("CN=legacy.example.com,O=Test"));
+        assertTrue(DialExecutor.hostnameMatches(legacy, "legacy.example.com"));
+        assertFalse(DialExecutor.hostnameMatches(legacy, "other.example.com"));
     }
 
     @Test

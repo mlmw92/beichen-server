@@ -2,13 +2,14 @@ package com.inspur.beichen.dial;
 
 import com.inspur.beichen.ingest.Metric;
 
-import javax.net.ssl.HostnameVerifier;
-import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
+import javax.naming.InvalidNameException;
+import javax.naming.ldap.LdapName;
+import javax.naming.ldap.Rdn;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -23,12 +24,15 @@ import java.security.cert.CertPathValidatorException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -45,10 +49,6 @@ public class DialExecutor {
         /** 返回往返耗时（毫秒）；失败时抛出异常。 */
         long probeMillis(String host, long timeoutMillis) throws Exception;
     }
-
-    /** 默认主机名校验器。 */
-    private static final HostnameVerifier HOSTNAME_VERIFIER =
-            HttpsURLConnection.getDefaultHostnameVerifier();
 
     /** ICMP 探测器。 */
     private final IcmpProbe icmpProbe;
@@ -112,35 +112,37 @@ public class DialExecutor {
                     return new DialResult(task.id(), false, DialResult.round2(latency),
                             0, 0, status, "TLS 会话不可用");
                 }
-                String host = uri.getHost();
-                if (host == null || !HOSTNAME_VERIFIER.verify(host, session)) {
-                    return new DialResult(task.id(), false, DialResult.round2(latency),
-                            0, 0, status, "SSL 主机名校验失败");
-                }
                 Certificate[] peer;
                 try {
                     peer = session.getPeerCertificates();
                 } catch (IOException e) {
                     peer = new Certificate[0];
                 }
-                if (peer.length > 0 && peer[0] instanceof X509Certificate leaf) {
-                    Instant now = Instant.now();
-                    double days = Duration.between(now, leaf.getNotAfter().toInstant()).toMillis()
-                            / 86_400_000.0;
-                    double rounded = DialResult.round2(days);
-                    if (days < 0 && rounded == 0) {
-                        rounded = -0.01;
-                    }
-                    long notAfter = leaf.getNotAfter().getTime();
-                    boolean certUp = up;
-                    String certError = error;
-                    if (days < 0) {
-                        certUp = false;
-                        certError = "SSL 证书已过期";
-                    }
-                    return new DialResult(task.id(), certUp, DialResult.round2(latency),
-                            rounded, notAfter, status, certError);
+                if (peer.length == 0 || !(peer[0] instanceof X509Certificate leaf)) {
+                    return new DialResult(task.id(), false, DialResult.round2(latency),
+                            0, 0, status, "TLS 证书不可用");
                 }
+                String host = uri.getHost();
+                if (host == null || !hostnameMatches(leaf, host)) {
+                    return new DialResult(task.id(), false, DialResult.round2(latency),
+                            0, 0, status, "SSL 主机名校验失败");
+                }
+                Instant now = Instant.now();
+                double days = Duration.between(now, leaf.getNotAfter().toInstant()).toMillis()
+                        / 86_400_000.0;
+                double rounded = DialResult.round2(days);
+                if (days < 0 && rounded == 0) {
+                    rounded = -0.01;
+                }
+                long notAfter = leaf.getNotAfter().getTime();
+                boolean certUp = up;
+                String certError = error;
+                if (days < 0) {
+                    certUp = false;
+                    certError = "SSL 证书已过期";
+                }
+                return new DialResult(task.id(), certUp, DialResult.round2(latency),
+                        rounded, notAfter, status, certError);
             }
             return result;
         } catch (InterruptedException e) {
@@ -286,6 +288,116 @@ public class DialExecutor {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, new TrustManager[]{lenient}, null);
         return context;
+    }
+
+    /**
+     * 校验证书是否匹配目标主机名：IP 地址匹配 iPAddress SAN，域名匹配 dNSName SAN（支持单级通配符），
+     * SAN 缺失时回退 CN（兼容旧证书）。与 Go 版 crypto/x509 主机名校验语义一致。
+     */
+    static boolean hostnameMatches(X509Certificate cert, String host) {
+        if (cert == null || host == null || host.isBlank()) {
+            return false;
+        }
+        String target = host.trim().toLowerCase(Locale.ROOT);
+        if (target.endsWith(".")) {
+            target = target.substring(0, target.length() - 1);
+        }
+        boolean targetIsIp = isIpLiteral(target);
+        try {
+            Collection<List<?>> sans = cert.getSubjectAlternativeNames();
+            if (sans != null && !sans.isEmpty()) {
+                for (List<?> san : sans) {
+                    if (san == null || san.size() < 2 || !(san.get(0) instanceof Integer type)) {
+                        continue;
+                    }
+                    String value = san.get(1) == null ? "" : String.valueOf(san.get(1)).trim();
+                    if (targetIsIp && type == 7) {
+                        if (sameIp(value, target)) {
+                            return true;
+                        }
+                    } else if (!targetIsIp && type == 2) {
+                        if (dnsNameMatches(value.toLowerCase(Locale.ROOT), target)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+        } catch (CertificateParsingException e) {
+            return false;
+        }
+        // 无 SAN 的旧证书回退 CN
+        String cn = commonName(cert);
+        return cn != null && !isIpLiteral(cn.toLowerCase(Locale.ROOT))
+                && dnsNameMatches(cn.toLowerCase(Locale.ROOT), target);
+    }
+
+    /** 判断主机名是否形如 IP 字面量（IPv4 或含冒号的 IPv6）。 */
+    private static boolean isIpLiteral(String host) {
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        String h = host;
+        if (h.startsWith("[") && h.endsWith("]")) {
+            h = h.substring(1, h.length() - 1);
+        }
+        if (h.indexOf(':') >= 0) {
+            return true;
+        }
+        return h.matches("\\d{1,3}(\\.\\d{1,3}){3}");
+    }
+
+    /** 比较两个 IP 字面量是否等价（兼容 IPv6 不同缩写形式）。 */
+    private static boolean sameIp(String a, String b) {
+        String x = stripBrackets(a.trim());
+        String y = stripBrackets(b.trim());
+        if (x.equalsIgnoreCase(y)) {
+            return true;
+        }
+        try {
+            return java.util.Arrays.equals(
+                    InetAddress.getByName(x).getAddress(),
+                    InetAddress.getByName(y).getAddress());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 去掉 IPv6 字面量两侧方括号。 */
+    private static String stripBrackets(String s) {
+        return s.startsWith("[") && s.endsWith("]") ? s.substring(1, s.length() - 1) : s;
+    }
+
+    /** 域名匹配：精确匹配或单级通配符（*.example.com 只匹配一层子域）。 */
+    private static boolean dnsNameMatches(String pattern, String host) {
+        if (pattern == null || pattern.isEmpty()) {
+            return false;
+        }
+        if (pattern.startsWith("*.")) {
+            String suffix = pattern.substring(1);
+            if (!host.endsWith(suffix)) {
+                return false;
+            }
+            String prefix = host.substring(0, host.length() - suffix.length());
+            return !prefix.isEmpty() && prefix.indexOf('.') < 0;
+        }
+        return pattern.equals(host);
+    }
+
+    /** 从证书主题 DN 中提取 CN（取最后一个 CN）。 */
+    private static String commonName(X509Certificate cert) {
+        try {
+            LdapName name = new LdapName(cert.getSubjectX500Principal().getName());
+            String cn = null;
+            for (Rdn rdn : name.getRdns()) {
+                if ("CN".equalsIgnoreCase(rdn.getType())) {
+                    cn = String.valueOf(rdn.getValue());
+                }
+            }
+            return cn;
+        } catch (InvalidNameException | RuntimeException e) {
+            return null;
+        }
     }
 
     /** 判断校验失败是否仅由叶证书已过期引起（链上其他证书仍在有效期内）。 */
