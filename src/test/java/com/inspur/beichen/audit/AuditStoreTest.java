@@ -118,6 +118,70 @@ class AuditStoreTest {
         assertEquals("", row.get("hash"));
     }
 
+    @Test
+    void pruneDeletesOldRowsAndKeepsChainVerifiable() {
+        JdbcTemplate jdbc = TestDb.newJdbc();
+        AuditStore store = new AuditStore(jdbc, KEY, fingerprint(KEY));
+        store.record(eventAt(1000, "old", "ops", "create"));
+        store.record(eventAt(2000, "mid", "ops", "update"));
+        store.record(eventAt(3000, "new", "ops", "delete"));
+
+        assertEquals(0, store.prune(0), "非正截止时间不执行清理");
+        assertEquals(1, store.prune(2000));
+        assertEquals(2, store.count(null, null));
+        Map<String, Object> seg = jdbc.queryForMap("SELECT * FROM audit_pruned");
+        assertEquals(1L, ((Number) seg.get("from_seq")).longValue());
+        assertEquals(1L, ((Number) seg.get("to_seq")).longValue());
+        assertEquals(1, ((Number) seg.get("rows")).intValue());
+
+        AuditStore.VerifyReport afterTimePrune = store.verify();
+        assertTrue(afterTimePrune.ok(), afterTimePrune.problems().toString());
+        assertEquals(2, afterTimePrune.total());
+        assertEquals(0, afterTimePrune.broken());
+
+        assertEquals(1, store.pruneRows(1), "条数兜底裁剪掉较早的 seq");
+        AuditStore.VerifyReport afterRowsPrune = store.verify();
+        assertTrue(afterRowsPrune.ok(), afterRowsPrune.problems().toString());
+        assertEquals(1, afterRowsPrune.total());
+        assertEquals("new", jdbc.queryForObject("SELECT request_id FROM audit_events", String.class));
+    }
+
+    @Test
+    void pruneWithoutKeyDeletesDirectly() {
+        JdbcTemplate jdbc = TestDb.newJdbc();
+        AuditStore store = new AuditStore(jdbc, null, "");
+        store.record(eventAt(1000, "old", "ops", "create"));
+        store.record(eventAt(3000, "new", "ops", "update"));
+
+        assertEquals(1, store.prune(2000));
+
+        assertEquals(1, store.count(null, null));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM audit_pruned", Integer.class));
+        assertTrue(store.verify().ok());
+    }
+
+    @Test
+    void verifyDetectsTamperedPrunedSegment() {
+        JdbcTemplate jdbc = TestDb.newJdbc();
+        AuditStore store = new AuditStore(jdbc, KEY, fingerprint(KEY));
+        store.record(eventAt(1000, "old", "ops", "create"));
+        store.record(eventAt(3000, "new", "ops", "update"));
+        store.prune(2000);
+        jdbc.update("UPDATE audit_pruned SET head_hash = 'tampered'");
+
+        AuditStore.VerifyReport report = store.verify();
+
+        assertFalse(report.ok());
+        assertTrue(report.broken() > 0);
+        assertTrue(report.problems().stream().anyMatch(p -> p.contains("裁剪记录")));
+    }
+
+    private static AuditEvent eventAt(long timeMs, String id, String category, String action) {
+        AuditEvent e = event(id, category, action);
+        e.time = Instant.ofEpochMilli(timeMs);
+        return e;
+    }
+
     private static AuditEvent event(String id, String category, String action) {
         AuditEvent e = new AuditEvent();
         e.time = Instant.ofEpochMilli(1765584000000L);

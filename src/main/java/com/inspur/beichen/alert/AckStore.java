@@ -157,6 +157,39 @@ public class AckStore {
         return get(rule, host, instance, startsAt).map(AckInfo::handled).orElse(false);
     }
 
+    /**
+     * 处置记录统计快照（保留策略与自监控使用）。
+     *
+     * @param total   总记录数
+     * @param handled 已处置（已认领/已关闭/空状态旧记录）条数
+     * @param oldest  最早一条记录的最后操作时间（毫秒）；无记录为 0
+     */
+    public record AckStats(int total, int handled, long oldest) {
+    }
+
+    /** 统计全部处置记录的总数、已处置数与最早操作时间。 */
+    public synchronized AckStats stats() {
+        Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM alert_acks", Integer.class);
+        Integer handled = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM alert_acks WHERE status IN ('ack','closed','')", Integer.class);
+        Long oldest = jdbc.queryForObject(
+                "SELECT MIN(time_ms) FROM alert_acks WHERE time_ms > 0", Long.class);
+        return new AckStats(total == null ? 0 : total, handled == null ? 0 : handled,
+                oldest == null ? 0 : oldest);
+    }
+
+    /**
+     * 删除「已处置（已认领或已关闭）」且最后操作时间早于 before 的记录，返回删除条数。
+     * 待处理记录一律保留：它们仍需要人处理，不能因时间久远被静默清掉。
+     */
+    public synchronized int pruneHandled(long beforeMs) {
+        if (beforeMs <= 0) {
+            return 0;
+        }
+        return jdbc.update("DELETE FROM alert_acks WHERE status IN ('ack','closed','') AND time_ms < ?",
+                beforeMs);
+    }
+
     /** 全部处置记录快照，key 为 rule|host|instance|startsAt。 */
     public Map<String, AckInfo> map() {
         Map<String, AckInfo> out = new LinkedHashMap<>();

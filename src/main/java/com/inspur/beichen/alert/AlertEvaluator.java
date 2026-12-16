@@ -122,6 +122,26 @@ public class AlertEvaluator {
     /** 事件通知监听器；默认空实现，装配时指向通知派发器。 */
     private Consumer<AlertEvent> eventListener = event -> {
     };
+    /** 每轮评估完成后的观察回调（自监控计数用）；默认空实现。 */
+    private volatile Runnable evalObserver = () -> {
+    };
+
+    /** 注入评估完成观察回调（如自监控 AddEval）。 */
+    public void setEvalObserver(Runnable observer) {
+        this.evalObserver = observer == null ? () -> {
+        } : observer;
+    }
+
+    /** 返回当前活跃告警计数：[firing 总数, 其中被抑制数]（供自监控拉取）。 */
+    public synchronized int[] activeCounts() {
+        int suppressed = 0;
+        for (FiringEntry entry : firing.values()) {
+            if (entry.suppressed) {
+                suppressed++;
+            }
+        }
+        return new int[]{firing.size(), suppressed};
+    }
 
     /** 活跃 firing 事件的索引项。 */
     private static final class FiringEntry {
@@ -537,6 +557,11 @@ public class AlertEvaluator {
         flushEvents(now);
         if (grouper != null) {
             grouper.flushDue(now);
+        }
+        try {
+            evalObserver.run();
+        } catch (RuntimeException e) {
+            LOG.warn("告警评估观察回调失败", e);
         }
         return emitted;
     }

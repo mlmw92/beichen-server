@@ -23,6 +23,8 @@ public class RemoteWriteClient {
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5))
             .build();
+    /** 自监控收集器（可选），统计写入次数与失败次数。 */
+    private volatile com.inspur.beichen.selfmon.SelfMonitor monitor;
 
     /** 拼接基础地址与写入路径，并设置超时（秒）。 */
     public RemoteWriteClient(String baseUrl, String writePath, int timeoutSeconds) {
@@ -30,11 +32,32 @@ public class RemoteWriteClient {
         this.timeout = Duration.ofSeconds(timeoutSeconds);
     }
 
+    /** 注入自监控收集器；自监控自身的周期上报应使用未注入的客户端以免自计数。 */
+    public void setMonitor(com.inspur.beichen.selfmon.SelfMonitor monitor) {
+        this.monitor = monitor;
+    }
+
     /**
      * 写入一批指标：2xx 视为成功；4xx 立即失败不重试；
      * 网络异常或 5xx 等待 200ms 后重试一次，仍失败则抛出异常。
      */
     public void write(List<Metric> metrics) {
+        Throwable error = null;
+        try {
+            doWrite(metrics);
+        } catch (RuntimeException e) {
+            error = e;
+            throw e;
+        } finally {
+            com.inspur.beichen.selfmon.SelfMonitor m = monitor;
+            if (m != null) {
+                m.addWrite(error);
+            }
+        }
+    }
+
+    /** 实际执行编码与 HTTP 写入（不计入自监控）。 */
+    private void doWrite(List<Metric> metrics) {
         byte[] body = encoder.encode(metrics);
         if (body.length == 0) {
             return;

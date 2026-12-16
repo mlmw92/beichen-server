@@ -55,6 +55,21 @@ public class Notifier implements Consumer<AlertEvent> {
     private PipelineStore pipeline;
     /** 分组配置（可选），用于收敛判定。 */
     private GroupingStore grouping;
+    /** 自监控收集器（可选），按渠道统计通知成功与失败。 */
+    private volatile com.inspur.beichen.selfmon.SelfMonitor monitor;
+
+    /** 注入自监控收集器。 */
+    public void setMonitor(com.inspur.beichen.selfmon.SelfMonitor monitor) {
+        this.monitor = monitor;
+    }
+
+    /** 记录一次通知结果到自监控（monitor 为空时跳过）。 */
+    private void recordNotify(String channel, Exception error) {
+        com.inspur.beichen.selfmon.SelfMonitor m = monitor;
+        if (m != null) {
+            m.addNotify(channel, error);
+        }
+    }
 
     /**
      * 构造通知器，使用默认 HTTP 客户端、SMTP 传输与后台线程池。
@@ -166,6 +181,7 @@ public class Notifier implements Consumer<AlertEvent> {
         for (Map.Entry<String, List<AlertEvent>> entry : byChannels.entrySet()) {
             List<AlertEvent> group = entry.getValue();
             for (String channel : entry.getKey().split("\\|")) {
+                Exception error = null;
                 try {
                     List<AlertEvent> out = group.stream().map(e -> forChannel(e, channel)).toList();
                     if (converge) {
@@ -201,8 +217,10 @@ public class Notifier implements Consumer<AlertEvent> {
                         default -> LOG.warn("未知通知渠道: {}", channel);
                     }
                 } catch (Exception e) {
+                    error = e;
                     LOG.warn("分组通知发送失败: channel={}, count={}", channel, group.size(), e);
                 }
+                recordNotify(channel, error);
             }
         }
     }
@@ -228,15 +246,18 @@ public class Notifier implements Consumer<AlertEvent> {
         AlertEvent applied = applyPipeline(event);
         Exception first = null;
         for (String channel : channels) {
+            Exception error = null;
             try {
                 sendOne(cfg, channel, forChannel(applied, channel));
             } catch (Exception e) {
+                error = e;
                 LOG.warn("通知发送失败: channel={}, rule={}, event={}", channel,
                         event.ruleName(), event.id(), e);
                 if (first == null) {
                     first = e;
                 }
             }
+            recordNotify(channel, error);
         }
         return first;
     }

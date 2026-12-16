@@ -240,6 +240,88 @@ public class ReportGenerator {
         }
     }
 
+    /** 报告目录占用统计。 */
+    public record Stats(int files, long bytes) {
+    }
+
+    /** 一次报告清理的结果。 */
+    public record PruneResult(int files, int history, long bytes) {
+    }
+
+    /** 统计报告目录中 HTML 文件的数量与总占用字节数。 */
+    public Stats stats() {
+        int files = 0;
+        long bytes = 0;
+        try {
+            if (!Files.isDirectory(dir)) {
+                return new Stats(0, 0);
+            }
+            try (java.util.stream.Stream<Path> entries = Files.list(dir)) {
+                for (Path p : (Iterable<Path>) entries::iterator) {
+                    if (!Files.isRegularFile(p) || !p.getFileName().toString().endsWith(".html")) {
+                        continue;
+                    }
+                    files++;
+                    try {
+                        bytes += Files.size(p);
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            return new Stats(0, 0);
+        }
+        return new Stats(files, bytes);
+    }
+
+    /**
+     * 删除修改时间早于 cutoff 的报告 HTML 文件，并同步裁剪历史索引中生成时间早于 cutoff 的条目。
+     * 文件与历史必须一起处理，避免出现「历史有记录但点开 404」或「文件永久滞留磁盘」。
+     */
+    public PruneResult pruneBefore(long cutoffMs) {
+        int files = 0;
+        long bytes = 0;
+        try {
+            if (Files.isDirectory(dir)) {
+                try (java.util.stream.Stream<Path> entries = Files.list(dir)) {
+                    for (Path p : (Iterable<Path>) entries::iterator) {
+                        if (!Files.isRegularFile(p) || !p.getFileName().toString().endsWith(".html")) {
+                            continue;
+                        }
+                        try {
+                            long mtime = Files.getLastModifiedTime(p).toMillis();
+                            if (mtime >= cutoffMs) {
+                                continue;
+                            }
+                            long size = Files.size(p);
+                            Files.deleteIfExists(p);
+                            files++;
+                            bytes += size;
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        int removedHistory = 0;
+        synchronized (historyLock) {
+            List<ReportData.ReportMeta> kept = new ArrayList<>();
+            for (ReportData.ReportMeta m : history) {
+                if (m.generatedAt > 0 && m.generatedAt < cutoffMs) {
+                    removedHistory++;
+                    continue;
+                }
+                kept.add(m);
+            }
+            if (removedHistory > 0) {
+                history = kept;
+                persistHistoryLocked();
+            }
+        }
+        return new PruneResult(files, removedHistory, bytes);
+    }
+
     /** 删除报告文件及历史索引条目；非法 ID 抛出 IllegalArgumentException。 */
     public void delete(String id) {
         if (id == null || id.isEmpty() || id.contains("/") || id.contains("\\") || id.contains("..")) {

@@ -57,9 +57,17 @@ import com.inspur.beichen.report.ReportScheduler;
 import com.inspur.beichen.report.ReportScope;
 import com.inspur.beichen.report.StoreReportAssets;
 import com.inspur.beichen.report.VictoriaReportLogs;
+import com.inspur.beichen.retention.RetentionManager;
+import com.inspur.beichen.selfmon.HttpMetricsFilter;
+import com.inspur.beichen.selfmon.SelfMonitor;
+import com.inspur.beichen.selfmon.SelfMonitorReporter;
+import com.inspur.beichen.alert.AlertScheduler;
+import com.inspur.beichen.node.Node;
+import com.inspur.beichen.web.BodyLimitFilter;
+import com.inspur.beichen.web.ReadinessService;
+import com.inspur.beichen.web.SystemController;
 import com.inspur.beichen.upgrade.UpgradeController;
 import com.inspur.beichen.upgrade.UpgradeManager;
-import com.inspur.beichen.web.BodyLimitFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -168,17 +176,75 @@ public class BeichenBeans {
         return reg;
     }
 
-    /** 时序库写入客户端（Remote Write）。 */
+    /** 系统自监控收集器：接入节点在线统计，其余统计由各装配点注入。 */
     @Bean
-    public RemoteWriteClient remoteWriteClient(LegacyConfig cfg) {
-        return new RemoteWriteClient(cfg.tsdb().addr(), cfg.tsdb().writePath(), cfg.tsdb().writeTimeout());
+    public SelfMonitor selfMonitor(NodeRegistry nodes) {
+        SelfMonitor monitor = new SelfMonitor(SystemController.VERSION);
+        monitor.setNodeStats(() -> {
+            List<Node> all = nodes.listHostNodes();
+            int online = 0;
+            for (Node n : all) {
+                if ("online".equals(n.status)) {
+                    online++;
+                }
+            }
+            return new int[]{online, all.size()};
+        });
+        return monitor;
     }
 
-    /** 时序库查询客户端（即时/区间查询）。 */
+    /** HTTP 请求统计过滤器：位于过滤器链最外层，覆盖被鉴权拒绝的请求。 */
     @Bean
-    public VmQueryClient vmQueryClient(LegacyConfig cfg) {
-        return new VmQueryClient(cfg.tsdb().queryAddr(), cfg.tsdb().queryPath(),
+    public FilterRegistrationBean<HttpMetricsFilter> httpMetricsFilter(SelfMonitor monitor) {
+        FilterRegistrationBean<HttpMetricsFilter> reg =
+                new FilterRegistrationBean<>(new HttpMetricsFilter(monitor));
+        reg.addUrlPatterns("/*");
+        reg.setOrder(Ordered.HIGHEST_PRECEDENCE);
+        return reg;
+    }
+
+    /** 自监控指标周期上报：使用未注入监控的原始写入客户端，避免自计数。 */
+    @Bean
+    public SelfMonitorReporter selfMonitorReporter(LegacyConfig cfg, SelfMonitor monitor) {
+        RemoteWriteClient raw = new RemoteWriteClient(cfg.tsdb().addr(), cfg.tsdb().writePath(),
+                cfg.tsdb().writeTimeout());
+        return new SelfMonitorReporter(monitor, raw::write);
+    }
+
+    /** 时序库写入客户端（Remote Write），写入次数计入自监控。 */
+    @Bean
+    public RemoteWriteClient remoteWriteClient(LegacyConfig cfg, SelfMonitor monitor) {
+        RemoteWriteClient client = new RemoteWriteClient(cfg.tsdb().addr(), cfg.tsdb().writePath(),
+                cfg.tsdb().writeTimeout());
+        client.setMonitor(monitor);
+        return client;
+    }
+
+    /** 时序库查询客户端（即时/区间查询），查询次数计入自监控。 */
+    @Bean
+    public VmQueryClient vmQueryClient(LegacyConfig cfg, SelfMonitor monitor) {
+        VmQueryClient client = new VmQueryClient(cfg.tsdb().queryAddr(), cfg.tsdb().queryPath(),
                 cfg.tsdb().queryRangePath(), cfg.tsdb().queryTimeout());
+        client.setMonitor(monitor);
+        return client;
+    }
+
+    /** 就绪探针检查服务：真实探测时序库、状态库与告警评估节拍。 */
+    @Bean
+    public ReadinessService readinessService(LegacyConfig cfg, VmQueryClient vm,
+                                             javax.sql.DataSource dataSource, SelfMonitor monitor) {
+        return new ReadinessService(cfg, vm, dataSource, monitor);
+    }
+
+    /** 数据保留策略管理器：策略存 config_documents 命名空间 retention。 */
+    @Bean
+    public RetentionManager retentionManager(ConfigDocumentStore documents, AckStore acks,
+                                             ReportGenerator reports, AuditStore audit,
+                                             SecurityStore security, LegacyConfig cfg) {
+        String tsdbAddr = cfg.tsdb() == null || cfg.tsdb().addr() == null ? "" : cfg.tsdb().addr();
+        String logsBackend = cfg.logVictoriaLogs() != null && cfg.logVictoriaLogs().enabled()
+                ? "victorialogs" : "";
+        return new RetentionManager(documents, acks, reports, audit, security, tsdbAddr, logsBackend);
     }
 
     /** 告警规则存 config_documents（明文 YAML），与 Go 版共用命名空间。 */
@@ -297,13 +363,14 @@ public class BeichenBeans {
         return new PipelineStore(documents);
     }
 
-    /** 通知发送器：装配渠道配置、管道与分组配置。 */
+    /** 通知发送器：装配渠道配置、管道、分组配置与自监控统计。 */
     @Bean
     public Notifier notifier(NotifyStore notifyStore, PipelineStore pipeline,
-                             GroupingStore grouping) {
+                             GroupingStore grouping, SelfMonitor monitor) {
         Notifier notifier = new Notifier(notifyStore);
         notifier.setPipelineStore(pipeline);
         notifier.setGroupingStore(grouping);
+        notifier.setMonitor(monitor);
         return notifier;
     }
 
@@ -331,7 +398,7 @@ public class BeichenBeans {
                                          VmQueryClient vm, AlertEventStore events,
                                          SecurityEventQueue securityEvents, Notifier notifier,
                                          MaintenanceStore maintenance, InhibitStore inhibit,
-                                         GroupingStore grouping) {
+                                         GroupingStore grouping, SelfMonitor monitor) {
         AlertEvaluator evaluator = new AlertEvaluator(rules, nodes, vm, events,
                 System::currentTimeMillis);
         evaluator.setSecurityEvents(securityEvents);
@@ -340,6 +407,9 @@ public class BeichenBeans {
         evaluator.setInhibitStore(inhibit);
         evaluator.setGroupingStore(grouping);
         evaluator.setGroupListener(batch -> notifier.acceptGroup(batch, grouping.get().headCount()));
+        evaluator.setEvalObserver(monitor::addEval);
+        monitor.setEvalIntervalSeconds(AlertScheduler.INTERVAL_MS / 1000);
+        monitor.setAlertStats(evaluator::activeCounts);
         return evaluator;
     }
 

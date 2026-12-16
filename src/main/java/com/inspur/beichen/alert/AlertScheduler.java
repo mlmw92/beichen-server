@@ -14,6 +14,8 @@ public class AlertScheduler {
 
     /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(AlertScheduler.class);
+    /** 告警评估周期（毫秒），与 Go 版默认 evalInterval 一致。 */
+    public static final long INTERVAL_MS = 15_000L;
 
     /** 告警评估器。 */
     private final AlertEvaluator evaluator;
@@ -24,7 +26,7 @@ public class AlertScheduler {
     }
 
     /** 定时执行一轮评估。 */
-    @Scheduled(fixedDelay = 15_000, initialDelay = 15_000)
+    @Scheduled(fixedDelay = INTERVAL_MS, initialDelay = INTERVAL_MS)
     public void tick() {
         try {
             evaluator.evaluateOnce();

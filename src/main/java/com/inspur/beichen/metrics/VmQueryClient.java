@@ -28,6 +28,8 @@ public class VmQueryClient {
             .build();
     /** JSON 响应解析器。 */
     private final ObjectMapper om = new ObjectMapper();
+    /** 自监控收集器（可选），统计查询次数与失败次数。 */
+    private volatile com.inspur.beichen.selfmon.SelfMonitor monitor;
 
     /** 拼接基础地址与查询路径，并设置超时（秒）。 */
     public VmQueryClient(String baseUrl, String queryPath, String queryRangePath, int timeoutSeconds) {
@@ -37,29 +39,58 @@ public class VmQueryClient {
         this.timeout = Duration.ofSeconds(timeoutSeconds);
     }
 
+    /** 注入自监控收集器，统计后续查询次数与失败次数。 */
+    public void setMonitor(com.inspur.beichen.selfmon.SelfMonitor monitor) {
+        this.monitor = monitor;
+    }
+
+    /** 包装一次查询调用，成功/失败均计入自监控。 */
+    private List<Series> counted(java.util.function.Supplier<List<Series>> call) {
+        try {
+            List<Series> out = call.get();
+            com.inspur.beichen.selfmon.SelfMonitor m = monitor;
+            if (m != null) {
+                m.addQuery(null);
+            }
+            return out;
+        } catch (RuntimeException e) {
+            com.inspur.beichen.selfmon.SelfMonitor m = monitor;
+            if (m != null) {
+                m.addQuery(e);
+            }
+            throw e;
+        }
+    }
+
     /** 区间查询：按 node/metric/labels 拼 PromQL，时间参数由毫秒转秒，step 向上取整到秒。 */
     public List<Series> queryRange(String node, String metric, Map<String, String> labels,
                                    long startMs, long endMs, long stepMs) {
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("query", promql(node, metric, labels));
-        params.put("start", seconds(startMs));
-        params.put("end", seconds(endMs));
-        params.put("step", String.valueOf(Math.max(1, stepMs / 1000)));
-        return getSeries(queryRangeUrl, params, "values");
+        return counted(() -> {
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("query", promql(node, metric, labels));
+            params.put("start", seconds(startMs));
+            params.put("end", seconds(endMs));
+            params.put("step", String.valueOf(Math.max(1, stepMs / 1000)));
+            return getSeries(queryRangeUrl, params, "values");
+        });
     }
 
     /** 即时查询：返回每个序列的最新样本（通常只有 1 个点）。 */
     public List<Series> queryInstant(String node, String metric, Map<String, String> labels) {
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("query", promql(node, metric, labels));
-        return getSeries(queryUrl, params, "value");
+        return counted(() -> {
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("query", promql(node, metric, labels));
+            return getSeries(queryUrl, params, "value");
+        });
     }
 
     /** 直接执行 PromQL/MetricsQL 表达式（告警规则试运行与校验）。 */
     public List<Series> queryExpr(String expr) {
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("query", expr);
-        return getSeries(queryUrl, params, "value");
+        return counted(() -> {
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("query", expr);
+            return getSeries(queryUrl, params, "value");
+        });
     }
 
     /**
@@ -68,9 +99,11 @@ public class VmQueryClient {
      */
     public List<Series> queryLookback(String node, String metric, Map<String, String> labels,
                                       Duration lookback) {
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("query", promql(node, metric, labels) + "[" + promDuration(lookback) + "]");
-        return getSeries(queryUrl, params, "values");
+        return counted(() -> {
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("query", promql(node, metric, labels) + "[" + promDuration(lookback) + "]");
+            return getSeries(queryUrl, params, "values");
+        });
     }
 
     /** 毫秒时间戳转秒的十进制字符串；不能用 Double.toString，否则会变成科学计数法导致时序库 422。 */

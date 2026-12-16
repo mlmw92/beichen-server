@@ -2,6 +2,7 @@ package com.inspur.beichen.alert;
 
 import com.inspur.beichen.TestDb;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
+import com.inspur.beichen.selfmon.SelfMonitor;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -313,5 +314,33 @@ class NotifierTest {
 
         assertEquals(1, runs.get());
         assertEquals(List.of("/hook"), paths);
+    }
+
+    @Test
+    void recordsNotifyMetricsPerChannel() {
+        NotifyConfig cfg = new NotifyConfig();
+        cfg.webhook.enabled = true;
+        cfg.webhook.urls = List.of(url("/hook"));
+        cfg.email.enabled = true;
+        cfg.email.from = "monitor@example.com";
+        cfg.email.to = List.of("ops@example.com");
+        store.save(cfg, "ops1");
+
+        SelfMonitor monitor = new SelfMonitor("v", "n", System::currentTimeMillis);
+        Notifier n = new Notifier(store, HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build(),
+                (c, s, b) -> {
+                    throw new IOException("smtp down");
+                }, Runnable::run);
+        n.setMonitor(monitor);
+
+        n.dispatch(event(List.of("webhook", "email")));
+
+        SelfMonitor.Snapshot s = monitor.snapshot();
+        assertEquals(1, s.notify.byChannel.get("webhook").sent);
+        assertEquals(0, s.notify.byChannel.get("webhook").failed);
+        assertEquals(0, s.notify.byChannel.get("email").sent);
+        assertEquals(1, s.notify.byChannel.get("email").failed);
+        assertEquals(1, s.notify.sent);
+        assertEquals(1, s.notify.failed);
     }
 }

@@ -17,6 +17,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -565,6 +567,51 @@ class ReportGeneratorTest {
         ReportGenerator again = new ReportGenerator(null, null, null, dir);
         assertEquals(1, again.history().size());
         assertEquals(id, again.history().get(0).id);
+    }
+
+    @Test
+    void statsCountsHtmlFilesAndBytes() throws Exception {
+        Path dir = tmp.resolve("reports");
+        ReportGenerator g = new ReportGenerator(null, null, null, dir, () -> 1_754_179_200_000L);
+        String id = g.generate("daily");
+        Files.writeString(dir.resolve("extra.html"), "<html>extra</html>");
+        Files.writeString(dir.resolve("history.json"), "[]");
+
+        ReportGenerator.Stats stats = g.stats();
+
+        assertEquals(2, stats.files());
+        assertEquals(Files.size(dir.resolve(id + ".html")) + Files.size(dir.resolve("extra.html")),
+                stats.bytes());
+    }
+
+    @Test
+    void pruneBeforeDeletesOldFilesAndHistoryEntries() throws Exception {
+        long old = 1_700_000_000_000L;
+        long recent = 1_800_000_000_000L;
+        long cutoff = 1_750_000_000_000L;
+        AtomicLong clock = new AtomicLong(old);
+        Path dir = tmp.resolve("reports");
+        ReportGenerator g = new ReportGenerator(null, null, null, dir, clock::get);
+        String oldId = g.generate("daily");
+        Path oldFile = dir.resolve(oldId + ".html");
+        long oldBytes = Files.size(oldFile);
+        Files.setLastModifiedTime(oldFile, FileTime.fromMillis(old));
+        clock.set(recent);
+        String newId = g.generate("daily");
+        Files.setLastModifiedTime(dir.resolve(newId + ".html"), FileTime.fromMillis(recent));
+
+        ReportGenerator.PruneResult pruned = g.pruneBefore(cutoff);
+
+        assertEquals(1, pruned.files());
+        assertEquals(1, pruned.history());
+        assertEquals(oldBytes, pruned.bytes());
+        assertFalse(Files.exists(oldFile));
+        assertTrue(Files.exists(dir.resolve(newId + ".html")));
+        assertEquals(1, g.history().size());
+        assertEquals(newId, g.history().get(0).id);
+        ReportGenerator reloaded = new ReportGenerator(null, null, null, dir);
+        assertEquals(1, reloaded.history().size());
+        assertEquals(newId, reloaded.history().get(0).id);
     }
 
     private static class FakeAssets implements ReportAssets {

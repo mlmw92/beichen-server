@@ -22,13 +22,16 @@ public class SystemController {
     private final AgentAuth agentAuthCheck;
     /** 拨测公开状态服务。 */
     private final DialStatusService dialStatus;
+    /** 就绪探针检查服务。 */
+    private final ReadinessService readiness;
 
-    /** 注入 Agent 认证与拨测状态依赖。 */
+    /** 注入 Agent 认证、拨测状态与就绪检查依赖。 */
     public SystemController(LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
-                            DialStatusService dialStatus) {
+                            DialStatusService dialStatus, ReadinessService readiness) {
         this.agentAuth = agentAuth;
         this.agentAuthCheck = agentAuthCheck;
         this.dialStatus = dialStatus;
+        this.readiness = readiness;
     }
 
     /** 返回服务名称、版本与构建时间（当前构建时间留空）。 */
@@ -42,10 +45,15 @@ public class SystemController {
         return body;
     }
 
-    /** 就绪检查：当前实现始终返回 ok。 */
+    /**
+     * 就绪检查（公开）：校验时序库、状态库与告警评估循环，任一失败返回 503 degraded。
+     */
     @GetMapping("/readyz")
-    public Map<String, Object> readyz() {
-        return Map.of("status", "ok");
+    public org.springframework.http.ResponseEntity<Map<String, Object>> readyz() {
+        ReadinessService.Result result = readiness.check();
+        return org.springframework.http.ResponseEntity
+                .status(result.ready() ? 200 : 503)
+                .body(result.body());
     }
 
     /** 对外状态页（免登录）：数据来自公开且启用的拨测任务，不暴露内部目标与错误。 */

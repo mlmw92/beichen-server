@@ -105,4 +105,44 @@ class AckStoreTest {
         assertEquals("ops2", info.assignee);
         assertEquals(1, info.comments.size());
     }
+
+    @Test
+    void statsCountsTotalHandledAndOldest() {
+        store.ack("r1", "h", "i", 1, "ops", "", "");
+        jdbc.update("UPDATE alert_acks SET time_ms = 1000 WHERE ack_key = ?",
+                AckStore.key("r1", "h", "i", 1));
+        store.ack("r2", "h", "i", 2, "ops", "", "");
+        store.close("r2", "h", "i", 2, "ops", "完成");
+        jdbc.update("UPDATE alert_acks SET time_ms = 3000 WHERE ack_key = ?",
+                AckStore.key("r2", "h", "i", 2));
+        store.reopen("r3", "h", "i", 3, "ops");
+        jdbc.update("UPDATE alert_acks SET time_ms = 2000 WHERE ack_key = ?",
+                AckStore.key("r3", "h", "i", 3));
+
+        AckStore.AckStats stats = store.stats();
+
+        assertEquals(3, stats.total());
+        assertEquals(2, stats.handled());
+        assertEquals(1000L, stats.oldest());
+        assertEquals(0, new AckStore(TestDb.newJdbc()).stats().oldest());
+    }
+
+    @Test
+    void pruneHandledDeletesOnlyExpiredHandledRecords() {
+        store.ack("old-handled", "h", "i", 1, "ops", "", "");
+        jdbc.update("UPDATE alert_acks SET time_ms = 1000 WHERE ack_key = ?",
+                AckStore.key("old-handled", "h", "i", 1));
+        store.ack("new-handled", "h", "i", 2, "ops", "", "");
+        jdbc.update("UPDATE alert_acks SET time_ms = 5000 WHERE ack_key = ?",
+                AckStore.key("new-handled", "h", "i", 2));
+        store.reopen("old-pending", "h", "i", 3, "ops");
+        jdbc.update("UPDATE alert_acks SET time_ms = 500 WHERE ack_key = ?",
+                AckStore.key("old-pending", "h", "i", 3));
+
+        assertEquals(0, store.pruneHandled(0), "非正截止时间不执行清理");
+        assertEquals(1, store.pruneHandled(2000));
+        assertTrue(store.get("old-handled", "h", "i", 1).isEmpty());
+        assertTrue(store.get("new-handled", "h", "i", 2).isPresent());
+        assertTrue(store.get("old-pending", "h", "i", 3).isPresent(), "待处理记录不能被清理");
+    }
 }

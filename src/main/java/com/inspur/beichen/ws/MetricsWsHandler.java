@@ -46,10 +46,25 @@ public class MetricsWsHandler extends TextWebSocketHandler {
     /** sessionId -> 推送任务，用于连接关闭时取消。 */
     private final Map<String, ScheduledFuture<?>> tasks = new ConcurrentHashMap<>();
 
-    /** 注入时序库客户端与节点注册表。 */
+    /** 注入时序库客户端与节点注册表（测试用，不接入自监控）。 */
     public MetricsWsHandler(VmQueryClient vm, NodeRegistry nodes) {
+        this(vm, nodes, null);
+    }
+
+    /** 注入时序库客户端、节点注册表与自监控收集器，并注册连接数读取函数。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    public MetricsWsHandler(VmQueryClient vm, NodeRegistry nodes,
+                            com.inspur.beichen.selfmon.SelfMonitor monitor) {
         this.vm = vm;
         this.nodes = nodes;
+        if (monitor != null) {
+            monitor.setWsConnections(this::connectionCount);
+        }
+    }
+
+    /** 返回当前已建立的 WebSocket 连接数。 */
+    public int connectionCount() {
+        return tasks.size();
     }
 
     /** 应用关闭时停止所有推送任务。 */

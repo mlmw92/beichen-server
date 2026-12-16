@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -842,6 +843,28 @@ class AlertEvaluatorTest {
         assertTrue(target.isSuppressed(), "重启恢复的源告警仍应抑制目标告警");
         assertEquals("CPU 高", target.suppressedBy());
         assertTrue(notified.isEmpty());
+    }
+
+    @Test
+    void reportsActiveCountsAndNotifiesEvalObserver() {
+        createRule(AlertRule.builder());
+        sample("cpu_usage", 95);
+        AtomicInteger evals = new AtomicInteger();
+        evaluator.setEvalObserver(evals::incrementAndGet);
+
+        evaluator.evaluateOnce();
+        clock.addAndGet(5 * 60_000);
+        evaluator.evaluateOnce();
+
+        assertArrayEquals(new int[]{1, 0}, evaluator.activeCounts());
+        assertEquals(2, evals.get());
+
+        sample("cpu_usage", 80);
+        clock.addAndGet(60_000);
+        evaluator.evaluateOnce();
+
+        assertArrayEquals(new int[]{0, 0}, evaluator.activeCounts());
+        assertEquals(3, evals.get());
     }
 
     /** 只记录事件，不写时序库。 */
