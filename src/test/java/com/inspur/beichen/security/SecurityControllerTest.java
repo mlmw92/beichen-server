@@ -168,6 +168,24 @@ class SecurityControllerTest {
     }
 
     @Test
+    void eventsEnrichSourceLocationFromSourceIpWithGeoLibrary() {
+        SecurityEvent cn = event("e-geo-1", "web-01", "ssh_bruteforce", "warning");
+        cn.sourceIp = "114.114.114.114";
+        SecurityEvent existing = event("e-geo-2", "web-01", "ssh_bruteforce", "warning");
+        existing.sourceIp = "8.8.8.8";
+        existing.sourceLocation = "已有归属地";
+        security.ingest("web-01", List.of(cn, existing), null);
+
+        SecurityController c = controller();
+        c.setGeoDb(new com.inspur.beichen.nginxaccess.GeoDb(""));
+        List<SecurityEvent> events = eventsOf(body(c.events("100", null, null, global("security:read"))).get("events"));
+        SecurityEvent enriched = events.stream().filter(e -> "e-geo-1".equals(e.id)).findFirst().orElseThrow();
+        assertEquals("中国 江苏 南京", enriched.sourceLocation);
+        SecurityEvent kept = events.stream().filter(e -> "e-geo-2".equals(e.id)).findFirst().orElseThrow();
+        assertEquals("已有归属地", kept.sourceLocation, "已有归属地不被覆盖");
+    }
+
+    @Test
     void eventsInvalidLimitFallsBackToDefaultHundred() {
         for (int i = 0; i < 120; i++) {
             // 同节点同类别，使用批量避免逐条写库

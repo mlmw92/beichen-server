@@ -61,6 +61,8 @@ public class SecurityController {
     private final AuditStore audit;
     /** 时钟。 */
     private final LongSupplier clock;
+    /** IP 地理库（可选，用于补全安全事件来源归属地）。 */
+    private com.inspur.beichen.nginxaccess.GeoDb geoDb;
 
     /** 创建 SecurityController 实例，接收SecurityStore、NodeRegistry、AuditStore。 */
     @Autowired
@@ -74,6 +76,12 @@ public class SecurityController {
         this.nodes = nodes;
         this.audit = audit;
         this.clock = clock;
+    }
+
+    /** 可选注入 IP 地理库。 */
+    @Autowired(required = false)
+    public void setGeoDb(com.inspur.beichen.nginxaccess.GeoDb geoDb) {
+        this.geoDb = geoDb;
     }
 
     /** 返回安全中心摘要（平均基线评分、事件数、风险节点数、FIM 变更与基线主机数）。 */
@@ -124,7 +132,14 @@ public class SecurityController {
                     e.nodeIp = nd.ip;
                 }
             }
-            // 北辰暂未集成 ip2region 归属地库，保留 Agent 上报的 sourceLocation（如有）。
+            // 归属地为空时按来源 IP 经 ip2region 补全；已有值不覆盖
+            if (geoDb != null && (e.sourceLocation == null || e.sourceLocation.isEmpty())
+                    && e.sourceIp != null && !e.sourceIp.isEmpty()) {
+                String loc = geoDb.compactLocation(e.sourceIp);
+                if (loc != null && !loc.isEmpty()) {
+                    e.sourceLocation = loc;
+                }
+            }
             visible.add(e);
         }
         Map<String, Object> body = new LinkedHashMap<>();

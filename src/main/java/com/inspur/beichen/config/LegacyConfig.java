@@ -19,6 +19,7 @@ import java.nio.file.Path;
  * @param dataDir           数据目录
  * @param reportDir         巡检报告输出目录
  * @param upgrade           系统升级模块配置
+ * @param geoipFile         IP 地理库（ip2region v4 xdb）覆盖文件路径
  */
 public record LegacyConfig(
         String listen,
@@ -34,9 +35,16 @@ public record LegacyConfig(
         String agentScriptPath,
         String dataDir,
         String reportDir,
-        Upgrade upgrade) {
+        Upgrade upgrade,
+        String geoipFile) {
 
     public static final String DEFAULT_DATA_DIR = "/var/lib/monitor-server";
+
+    /** IP 地理库覆盖文件默认路径：{@code <dataDir>/geoip/ip2region_v4.xdb}。 */
+    public static String defaultGeoipFile(String dataDir) {
+        String base = dataDir == null || dataDir.isBlank() ? DEFAULT_DATA_DIR : dataDir;
+        return Path.of(base, "geoip", "ip2region_v4.xdb").toString();
+    }
 
     /** 报告文件默认目录：{@code <dataDir>/reports}。 */
     public static String defaultReportDir(String dataDir) {
@@ -61,7 +69,8 @@ public record LegacyConfig(
         this(listen, tsdb, database, auth, agentAuth,
                 new LogVictoriaLogs("", 10, 30, 4L << 20, 1L << 20), "", "", 60,
                 "./dist", "./deploy/agent-install.sh", DEFAULT_DATA_DIR,
-                defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR));
+                defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR),
+                defaultGeoipFile(DEFAULT_DATA_DIR));
     }
 
     /** 指定日志与离线阈值的构造器：Agent 分发、数据目录、报告与升级使用默认值。 */
@@ -70,7 +79,8 @@ public record LegacyConfig(
                         int offlineTimeout) {
         this(listen, tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
                 offlineTimeout, "./dist", "./deploy/agent-install.sh", DEFAULT_DATA_DIR,
-                defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR));
+                defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR),
+                defaultGeoipFile(DEFAULT_DATA_DIR));
     }
 
     /** 追加 Agent 分发目录与脚本路径的构造器。 */
@@ -79,7 +89,8 @@ public record LegacyConfig(
                         int offlineTimeout, String agentBinDir, String agentScriptPath) {
         this(listen, tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
                 offlineTimeout, agentBinDir, agentScriptPath, DEFAULT_DATA_DIR,
-                defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR));
+                defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR),
+                defaultGeoipFile(DEFAULT_DATA_DIR));
     }
 
     /** 追加 dataDir 的构造器：报告目录与升级目录由其派生默认值。 */
@@ -89,7 +100,7 @@ public record LegacyConfig(
                         String dataDir) {
         this(listen, tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
                 offlineTimeout, agentBinDir, agentScriptPath, dataDir,
-                defaultReportDir(dataDir), defaultUpgrade(dataDir));
+                defaultReportDir(dataDir), defaultUpgrade(dataDir), defaultGeoipFile(dataDir));
     }
 
     /** 追加 reportDir 的构造器：升级配置使用默认值。 */
@@ -99,7 +110,7 @@ public record LegacyConfig(
                         String dataDir, String reportDir) {
         this(listen, tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
                 offlineTimeout, agentBinDir, agentScriptPath, dataDir, reportDir,
-                defaultUpgrade(dataDir));
+                defaultUpgrade(dataDir), defaultGeoipFile(dataDir));
     }
 
     /**

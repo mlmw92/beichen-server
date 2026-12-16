@@ -67,6 +67,11 @@
       <version>${commons-compress.version}</version>
     </dependency>
     <dependency>
+      <groupId>org.lionsoul</groupId>
+      <artifactId>ip2region</artifactId>
+      <version>2.6.5</version>
+    </dependency>
+    <dependency>
       <groupId>com.fasterxml.jackson.dataformat</groupId>
       <artifactId>jackson-dataformat-yaml</artifactId>
     </dependency>
@@ -104,6 +109,7 @@
           <include>**/*.yml</include>
           <include>**/*.yaml</include>
           <include>**/*.xml</include>
+          <include>**/*.xdb</include>
         </includes>
         <filtering>false</filtering>
       </resource>

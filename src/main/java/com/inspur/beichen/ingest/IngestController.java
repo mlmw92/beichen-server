@@ -3,6 +3,7 @@ package com.inspur.beichen.ingest;
 import com.inspur.beichen.alert.SecurityEventQueue;
 import com.inspur.beichen.asset.AssetDiscovery;
 import com.inspur.beichen.metrics.RemoteWriteClient;
+import com.inspur.beichen.nginxaccess.NginxAccessWindow;
 import com.inspur.beichen.node.NodeRegistry;
 import com.inspur.beichen.ops.OpsService;
 import com.inspur.beichen.ops.OpsStore;
@@ -47,6 +48,8 @@ public class IngestController {
     private SecurityStore securityStore;
     /** 防护任务存储（可选）。 */
     private DefenseStore defenseStore;
+    /** Nginx 访问日志聚合窗口（可选）。 */
+    private NginxAccessWindow nginxAccessWindow;
 
     /** 注入上报处理必需依赖。 */
     public IngestController(AgentAuth agentAuth, NodeRegistry nodes,
@@ -87,6 +90,12 @@ public class IngestController {
         this.defenseStore = defenseStore;
     }
 
+    /** 可选注入 Nginx 访问日志聚合窗口。 */
+    @Autowired(required = false)
+    public void setNginxAccessWindow(NginxAccessWindow nginxAccessWindow) {
+        this.nginxAccessWindow = nginxAccessWindow;
+    }
+
     /**
      * 处理 Agent 全量上报：校验密钥与 node 必填，注册节点，保存安全/资产/运维结果，
      * 富化并写入指标，最后在响应中携带待执行的防护、运维或升级指令。
@@ -121,6 +130,15 @@ public class IngestController {
         }
         List<Metric> metrics = enricher.enrich(payload);
         remoteWrite.write(metrics);
+        // Nginx 访问日志统计：写入指标后同步喂入访问分析窗口；上报体未带 node 时按外层 node 回填
+        if (nginxAccessWindow != null && payload.nginxAccessStats != null && !payload.nginxAccessStats.isEmpty()) {
+            for (ReportPayload.NginxAccessStat stat : payload.nginxAccessStats) {
+                if (stat != null && (stat.node == null || stat.node.isBlank())) {
+                    stat.node = payload.node;
+                }
+            }
+            nginxAccessWindow.add(payload.nginxAccessStats);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("status", "ok");
         if (defenseStore != null && payload.capabilities != null && payload.capabilities.defense) {

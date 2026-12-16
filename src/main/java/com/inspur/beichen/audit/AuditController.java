@@ -1,6 +1,8 @@
 package com.inspur.beichen.audit;
 
 import com.inspur.beichen.auth.RequirePermission;
+import com.inspur.beichen.nginxaccess.GeoDb;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,10 +19,32 @@ public class AuditController {
 
     /** 审计事件存储。 */
     private final AuditStore audit;
+    /** IP 地理库（可选，用于补全来源归属地）。 */
+    private GeoDb geoDb;
 
     /** 注入审计存储。 */
     public AuditController(AuditStore audit) {
         this.audit = audit;
+    }
+
+    /** 可选注入 IP 地理库。 */
+    @Autowired(required = false)
+    public void setGeoDb(GeoDb geoDb) {
+        this.geoDb = geoDb;
+    }
+
+    /** 来源归属地为空时按 remoteIP 经地理库补全；已有值不覆盖。 */
+    private void enrichLocation(AuditEvent e) {
+        if (geoDb == null || e == null) {
+            return;
+        }
+        if ((e.sourceLocation == null || e.sourceLocation.isEmpty())
+                && e.remoteIP != null && !e.remoteIP.isEmpty()) {
+            String loc = geoDb.compactLocation(e.remoteIP);
+            if (loc != null && !loc.isEmpty()) {
+                e.sourceLocation = loc;
+            }
+        }
     }
 
     /** 查询审计事件列表与总数，支持按用户、分类过滤，limit 由存储层限制在 1..1000。 */
@@ -30,6 +54,9 @@ public class AuditController {
                                       @RequestParam(required = false) String user,
                                       @RequestParam(required = false) String category) {
         List<AuditEvent> events = audit.list(limit, user, category);
+        for (AuditEvent e : events) {
+            enrichLocation(e);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("events", events);
         body.put("total", audit.count(user, category));
@@ -62,14 +89,17 @@ public class AuditController {
     public ResponseEntity<String> export(@RequestParam(defaultValue = "2000") int limit,
                                          @RequestParam(required = false) String user,
                                          @RequestParam(required = false) String category) {
-        StringBuilder csv = new StringBuilder("time,user,method,path,status,remoteIP,succeeded,category,action,detail\n");
+        StringBuilder csv = new StringBuilder(
+                "time,user,method,path,status,remoteIP,sourceLocation,succeeded,category,action,detail\n");
         for (AuditEvent e : audit.list(limit, user, category)) {
+            enrichLocation(e);
             csv.append(csv(e.time == null ? "" : e.time.toString())).append(',')
                     .append(csv(e.user)).append(',')
                     .append(csv(e.method)).append(',')
                     .append(csv(e.path)).append(',')
                     .append(e.status).append(',')
                     .append(csv(e.remoteIP)).append(',')
+                    .append(csv(e.sourceLocation)).append(',')
                     .append(e.succeeded).append(',')
                     .append(csv(e.category)).append(',')
                     .append(csv(e.action)).append(',')

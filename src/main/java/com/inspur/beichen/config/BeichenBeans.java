@@ -113,7 +113,7 @@ public class BeichenBeans {
         return new LegacyConfig(cfg.listen(), cfg.tsdb(), cfg.database(), auth, agentAuth,
                 cfg.logVictoriaLogs(), cfg.auditKeyFile(), cfg.webDir(), cfg.offlineTimeout(),
                 cfg.agentBinDir(), cfg.agentScriptPath(), cfg.dataDir(), cfg.reportDir(),
-                cfg.upgrade());
+                cfg.upgrade(), cfg.geoipFile());
     }
 
     /** 判断字符串是否为 null 或空白。 */
@@ -245,6 +245,36 @@ public class BeichenBeans {
         String logsBackend = cfg.logVictoriaLogs() != null && cfg.logVictoriaLogs().enabled()
                 ? "victorialogs" : "";
         return new RetentionManager(documents, acks, reports, audit, security, tsdbAddr, logsBackend);
+    }
+
+    /** IP 地理库：默认加载 {@code <dataDir>/geoip/ip2region_v4.xdb}，缺失时回退内置库。 */
+    @Bean
+    public com.inspur.beichen.nginxaccess.GeoDb geoDb(LegacyConfig cfg) {
+        String path = cfg.geoipFile();
+        if (path == null || path.isBlank()) {
+            path = LegacyConfig.defaultGeoipFile(cfg.dataDir());
+        }
+        return new com.inspur.beichen.nginxaccess.GeoDb(path);
+    }
+
+    /** 地理编码器：对 IP 做归属地映射与位置压缩。 */
+    @Bean
+    public com.inspur.beichen.nginxaccess.Geo geo(com.inspur.beichen.nginxaccess.GeoDb db) {
+        return new com.inspur.beichen.nginxaccess.Geo(db);
+    }
+
+    /** 服务器所在地自动探测器（惰性探测并缓存结果）。 */
+    @Bean
+    public com.inspur.beichen.nginxaccess.ServerLocationDetector serverLocationDetector(
+            com.inspur.beichen.nginxaccess.GeoDb db) {
+        return new com.inspur.beichen.nginxaccess.ServerLocationDetector(db);
+    }
+
+    /** Nginx 访问日志聚合窗口（TTL 1 小时）。 */
+    @Bean
+    public com.inspur.beichen.nginxaccess.NginxAccessWindow nginxAccessWindow(
+            com.inspur.beichen.nginxaccess.Geo geo) {
+        return new com.inspur.beichen.nginxaccess.NginxAccessWindow(geo, java.time.Duration.ofHours(1));
     }
 
     /** 告警规则存 config_documents（明文 YAML），与 Go 版共用命名空间。 */

@@ -124,6 +124,32 @@ class LegacyConfigLoaderTest {
     }
 
     @Test
+    void loadsGeoipFileDefaultAndConfiguredOverride() throws Exception {
+        Path file = tmp.resolve("server.yaml");
+        Files.writeString(file, """
+                tsdb:
+                  addr: "http://127.0.0.1:8428"
+                database:
+                  dsn: "user:pass@tcp(127.0.0.1:3306)/yingzhao"
+                dataDir: "/srv/beichen"
+                """);
+        LegacyConfig defaults = new LegacyConfigLoader().load(file);
+        assertEquals(java.nio.file.Path.of("/srv/beichen", "geoip", "ip2region_v4.xdb").toString(),
+                defaults.geoipFile());
+
+        Path configured = tmp.resolve("configured-geoip.yaml");
+        Files.writeString(configured, """
+                tsdb:
+                  addr: "http://127.0.0.1:8428"
+                database:
+                  dsn: "user:pass@tcp(127.0.0.1:3306)/yingzhao"
+                geoipFile: "/data/geo/custom.xdb"
+                """);
+        LegacyConfig cfg = new LegacyConfigLoader().load(configured);
+        assertEquals("/data/geo/custom.xdb", cfg.geoipFile());
+    }
+
+    @Test
     void rejectsMissingDatabaseDsn() throws Exception {
         Path file = tmp.resolve("server.yaml");
         Files.writeString(file, "listen: \":8080\"\ntsdb:\n  addr: http://vm:8428\n");

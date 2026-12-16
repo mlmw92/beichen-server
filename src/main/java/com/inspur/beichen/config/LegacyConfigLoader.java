@@ -81,7 +81,8 @@ public final class LegacyConfigLoader {
                             strOr(upgrade.get("binDir"), "/usr/local/bin"),
                             intOr(upgrade.get("backupKeep"), 3),
                             boolOr(upgrade.get("useSystemd"), true),
-                            strOr(upgrade.get("service"), "monitor-server.service")));
+                            strOr(upgrade.get("service"), "monitor-server.service")),
+                    strOr(root.get("geoipFile"), LegacyConfig.defaultGeoipFile(dataDir)));
         }
     }
 
