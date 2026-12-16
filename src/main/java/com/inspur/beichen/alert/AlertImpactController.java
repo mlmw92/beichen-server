@@ -121,53 +121,48 @@ public class AlertImpactController {
 
     /** 以根资产为中心获取关系邻域，并按可见性过滤节点与边。 */
     private Map<String, Object> topology(Asset root, int depth, AuthPrincipal principal) {
-        Map<String, Object> raw = assets.topology(root.id, depth, 0);
-        if (raw.isEmpty()) {
+        AssetStore.TopologyResult raw = assets.topologyAround(root.id, depth, 0);
+        if (raw.nodes().isEmpty()) {
             return Map.of();
         }
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> rawNodes = (List<Map<String, Object>>) raw.get("nodes");
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> rawEdges = (List<Map<String, Object>>) raw.get("edges");
         Map<Long, String> keys = new LinkedHashMap<>();
         List<Map<String, Object>> nodeViews = new ArrayList<>();
-        for (Map<String, Object> n : rawNodes) {
-            String nodeName = (String) n.get("node");
-            Asset asset = assets.get(((Number) n.get("id")).longValue());
+        for (AssetStore.TopologyNode tn : raw.nodes()) {
+            Asset asset = tn.asset();
             if (asset == null || !visible(asset, principal)) {
                 continue;
             }
-            String key = key((String) n.get("typeKey"), (String) n.get("naturalKey"));
-            keys.put(((Number) n.get("id")).longValue(), key);
+            String key = key(asset.typeKey, asset.naturalKey);
+            keys.put(asset.id, key);
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("key", key);
-            view.put("id", n.get("id"));
-            view.put("typeKey", n.get("typeKey"));
-            view.put("naturalKey", n.get("naturalKey"));
-            view.put("name", n.get("name"));
-            view.put("node", nodeName == null ? "" : nodeName);
-            view.put("root", n.get("root"));
-            view.put("depth", n.get("depth"));
+            view.put("id", asset.id);
+            view.put("typeKey", asset.typeKey);
+            view.put("naturalKey", asset.naturalKey);
+            view.put("name", asset.name);
+            view.put("node", asset.node == null ? "" : asset.node);
+            view.put("root", tn.root());
+            view.put("depth", tn.depth());
             nodeViews.add(view);
         }
         List<Map<String, Object>> edgeViews = new ArrayList<>();
-        for (Map<String, Object> e : rawEdges) {
-            String from = keys.get(((Number) e.get("fromId")).longValue());
-            String to = keys.get(((Number) e.get("toId")).longValue());
+        for (AssetStore.TopologyEdge e : raw.edges()) {
+            String from = keys.get(e.fromId());
+            String to = keys.get(e.toId());
             if (from == null || to == null) {
                 continue;
             }
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("from", from);
             view.put("to", to);
-            view.put("kind", e.get("kind"));
-            view.put("source", e.get("source"));
+            view.put("kind", e.kind());
+            view.put("source", e.source());
             edgeViews.add(view);
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("root", key(root.typeKey, root.naturalKey));
-        out.put("depth", raw.get("depth"));
-        out.put("truncated", raw.get("truncated"));
+        out.put("depth", raw.depth());
+        out.put("truncated", raw.truncated());
         out.put("nodes", nodeViews);
         out.put("edges", edgeViews);
         return out;

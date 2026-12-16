@@ -88,6 +88,16 @@ public class AssetStore {
                     updated_by VARCHAR(128) NOT NULL DEFAULT '',
                     PRIMARY KEY(asset_id, `key`)
                 )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS asset_link_suppressions(
+                    from_id BIGINT NOT NULL,
+                    to_id BIGINT NOT NULL,
+                    kind VARCHAR(64) NOT NULL,
+                    created_at BIGINT NOT NULL,
+                    created_by VARCHAR(128) NOT NULL DEFAULT '',
+                    PRIMARY KEY(from_id, to_id, kind)
+                )
                 """}) {
             try {
                 jdbc.execute(ddl);
@@ -214,13 +224,193 @@ public class AssetStore {
         return (a == null ? "" : a.trim()).equalsIgnoreCase(b == null ? "" : b.trim());
     }
 
-    /** 建立采集发现的关系；重复建立幂等，人工关系不被降级。 */
+    /** 建立采集发现的关系；重复建立幂等，人工关系不被降级，被人工抑制的边不重建。 */
     public void linkDiscovered(long fromId, long toId, String kind) {
+        if (!validLinkKind(kind)) {
+            throw new IllegalArgumentException("未知的资产关联类型: " + kind);
+        }
+        if (fromId == toId) {
+            throw new IllegalArgumentException("不能把资产关联到自身");
+        }
+        if (linkSuppressed(fromId, toId, kind)) {
+            return;
+        }
         jdbc.update("""
                 INSERT INTO asset_links(from_id, to_id, kind, source, created_at)
                 VALUES(?,?,?,'discovery',?)
                 ON DUPLICATE KEY UPDATE source=source
                 """, fromId, toId, kind, System.currentTimeMillis());
+    }
+
+    // ---- 资产关联与拓扑（批次 2：关系维护、总览、邻域与筛选子图、按请求查变更） ----
+
+    /** 关系种类白名单：运行于 / 归属 / 依赖 / 暴露。 */
+    private static final List<String> LINK_KINDS = List.of("runs_on", "member_of", "depends_on", "exposes");
+
+    /** 单资产邻域默认跳数。 */
+    public static final int DEFAULT_TOPOLOGY_DEPTH = 2;
+    /** 单资产邻域最大跳数。 */
+    public static final int MAX_TOPOLOGY_DEPTH = 3;
+    /** 单资产邻域默认节点上限。 */
+    public static final int DEFAULT_TOPOLOGY_NODES = 200;
+    /** 单资产邻域最大节点上限。 */
+    public static final int MAX_TOPOLOGY_NODES = 500;
+    /** 筛选子图最大边数上限。 */
+    public static final int MAX_TOPOLOGY_EDGES = 1000;
+    /** 按请求查变更单次最多返回条数。 */
+    public static final int MAX_CHANGES_BY_REQUEST = 500;
+
+    /** 判断关系种类是否在白名单内。 */
+    public static boolean validLinkKind(String kind) {
+        return kind != null && LINK_KINDS.contains(kind.trim());
+    }
+
+    /** 一条有向资产关联（两端用类型 + 自然键表达）。 */
+    public record Link(long id, String fromType, String fromKey, String toType, String toKey,
+                       String kind, String source, long createdAt) {
+    }
+
+    /** 一条被人工抑制（逻辑删除）的资产关联。 */
+    public record SuppressedLink(String fromType, String fromKey, String toType, String toKey,
+                                 String kind, long createdAt, String createdBy) {
+    }
+
+    /** 拓扑节点：资产 + 到中心跳数 + 是否中心。 */
+    public record TopologyNode(Asset asset, int depth, boolean root) {
+    }
+
+    /** 拓扑边：两端 id 与关系属性。 */
+    public record TopologyEdge(long fromId, long toId, String kind, String source) {
+    }
+
+    /** 单资产邻域查询结果。 */
+    public record TopologyResult(long rootId, int depth, boolean truncated,
+                                 List<TopologyNode> nodes, List<TopologyEdge> edges) {
+    }
+
+    /** 筛选子图查询条件；scopeNodes/labelSelectors 为资源范围三态。 */
+    public static class TopologyFilter {
+        /** 关系种类白名单过滤（空=不筛）。 */
+        public List<String> kinds;
+        /** 边来源过滤（discovery / manual）。 */
+        public List<String> sources;
+        /** 资产类型过滤（两端任一命中）。 */
+        public List<String> types;
+        /** 归属节点过滤（两端任一命中）。 */
+        public List<String> nodes;
+        /** 授权节点范围（null 不限制，空列表恒假）。 */
+        public List<String> scopeNodes;
+        /** 授权业务标签范围（null 不限制，空列表恒假）。 */
+        public List<LabelSelector> labelSelectors;
+        /** 边数上限（默认/最大 1000）。 */
+        public int maxEdges;
+        /** 节点数上限（默认/最大 500）。 */
+        public int maxNodes;
+    }
+
+    /** 筛选子图查询结果。 */
+    public record TopologyGraph(List<TopologyNode> nodes, List<TopologyEdge> edges,
+                                int total, boolean truncated) {
+    }
+
+    /** 按请求关联 ID 查到的一条变更（带资产身份）。 */
+    public record RequestChange(long id, long assetId, String typeKey, String naturalKey,
+                                String name, String node, String field, String oldValue, String newValue,
+                                String source, String actor, String kind, long at, String requestId) {
+    }
+
+    /** 按请求关联 ID 查变更的结果与截断标记。 */
+    public record ChangesByRequestResult(List<RequestChange> changes, boolean truncated) {
+    }
+
+    /** 校验关系类型并确认两端资产存在且不是自关联。 */
+    private void requireLinkPair(long fromId, long toId, String kind) {
+        if (!validLinkKind(kind)) {
+            throw new IllegalArgumentException("未知的资产关联类型: " + kind);
+        }
+        if (fromId == toId) {
+            throw new IllegalArgumentException("不能把资产关联到自身");
+        }
+        if (get(fromId) == null || get(toId) == null) {
+            throw new IllegalArgumentException("关联两端资产不存在");
+        }
+    }
+
+    /** 查询某条边是否被人工抑制。 */
+    private boolean linkSuppressed(long fromId, long toId, String kind) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM asset_link_suppressions WHERE from_id=? AND to_id=? AND kind=?",
+                Integer.class, fromId, toId, kind);
+        return n != null && n > 0;
+    }
+
+    /** 查询与某资产直接相关的关联（出边与入边），按种类与自然键排序。 */
+    public List<Link> linksOf(long assetId) {
+        return jdbc.query("""
+                SELECT l.id, l.kind, l.source, l.created_at,
+                       f.type_key, f.natural_key, t.type_key, t.natural_key
+                FROM asset_links l
+                JOIN assets f ON f.id=l.from_id
+                JOIN assets t ON t.id=l.to_id
+                WHERE l.from_id=? OR l.to_id=?
+                ORDER BY l.kind, f.natural_key, t.natural_key
+                """, (rs, i) -> new Link(
+                rs.getLong(1), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8),
+                rs.getString(2), normalizeLinkSource(rs.getString(3)), rs.getLong(4)),
+                assetId, assetId);
+    }
+
+    /** 查询与某资产相关的全部抑制记录（出边与入边），按种类与自然键排序。 */
+    public List<SuppressedLink> suppressedLinksOf(long assetId) {
+        return jdbc.query("""
+                SELECT sp.kind, sp.created_at, sp.created_by,
+                       f.type_key, f.natural_key, t.type_key, t.natural_key
+                FROM asset_link_suppressions sp
+                JOIN assets f ON f.id=sp.from_id
+                JOIN assets t ON t.id=sp.to_id
+                WHERE sp.from_id=? OR sp.to_id=?
+                ORDER BY sp.kind, f.natural_key, t.natural_key
+                """, (rs, i) -> new SuppressedLink(
+                rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7),
+                rs.getString(1), rs.getLong(2), rs.getString(3) == null ? "" : rs.getString(3)),
+                assetId, assetId);
+    }
+
+    /** 来源空值归一为 discovery。 */
+    private static String normalizeLinkSource(String source) {
+        return source == null || source.isEmpty() ? "discovery" : source;
+    }
+
+    /** 人工建立（或认领）一条关联：取消抑制并升级为 manual。 */
+    public void linkManual(long fromId, long toId, String kind) {
+        requireLinkPair(fromId, toId, kind);
+        jdbc.update("DELETE FROM asset_link_suppressions WHERE from_id=? AND to_id=? AND kind=?",
+                fromId, toId, kind);
+        jdbc.update("""
+                INSERT INTO asset_links(from_id, to_id, kind, source, created_at)
+                VALUES(?,?,?,'manual',?)
+                ON DUPLICATE KEY UPDATE source='manual'
+                """, fromId, toId, kind, System.currentTimeMillis());
+    }
+
+    /** 人工解除关联（逻辑删除）：删边并落抑制记录，采集不得重建。 */
+    public void unlinkManual(long fromId, long toId, String kind, String actor) {
+        requireLinkPair(fromId, toId, kind);
+        jdbc.update("DELETE FROM asset_links WHERE from_id=? AND to_id=? AND kind=?",
+                fromId, toId, kind);
+        long now = System.currentTimeMillis();
+        jdbc.update("""
+                INSERT INTO asset_link_suppressions(from_id, to_id, kind, created_at, created_by)
+                VALUES(?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE created_at=VALUES(created_at), created_by=VALUES(created_by)
+                """, fromId, toId, kind, now, actor == null ? "" : actor);
+    }
+
+    /** 取消人工抑制，允许采集侧重新建立这条边（幂等）。 */
+    public void restoreDiscovered(long fromId, long toId, String kind) {
+        requireLinkPair(fromId, toId, kind);
+        jdbc.update("DELETE FROM asset_link_suppressions WHERE from_id=? AND to_id=? AND kind=?",
+                fromId, toId, kind);
     }
 
     /** 写入属性；采集来源遇到同 key 人工值时拒绝覆盖并返回 false。 */
@@ -1332,80 +1522,236 @@ public class AssetStore {
         }
     }
 
+    /** 邻域遍历用的一条边（带两端 id）。 */
+    private record LinkRow(long id, long fromId, long toId, String kind, String source, long createdAt) {
+    }
+
     /**
-     * 以某资产为中心取 N 跳关系邻域；返回节点 id/深度与边端点 id，
-     * 由调用方按资源范围进一步过滤并转为对外视图。
+     * 以某资产为中心做 depth 跳邻域遍历，返回节点（含跳数）、边与是否被上限截断。
+     * 逐层 BFS，节点上限在每层立即生效；端点被挡在门外的边不进入结果。
      */
-    public Map<String, Object> topology(long rootId, int depth, int maxNodes) {
-        Asset root = get(rootId);
-        if (root == null) {
-            return Map.of();
-        }
-        int hops = Math.max(1, Math.min(depth <= 0 ? 2 : depth, 3));
-        int cap = Math.max(1, Math.min(maxNodes <= 0 ? 200 : maxNodes, 500));
-        Map<Long, Integer> distance = new LinkedHashMap<>();
-        List<Map<String, Object>> edges = new ArrayList<>();
-        Set<String> seenEdges = new HashSet<>();
-        Queue<Long> queue = new ArrayDeque<>();
-        distance.put(rootId, 0);
-        queue.add(rootId);
+    public TopologyResult topologyAround(long rootId, int depth, int maxNodes) {
+        int hops = depth <= 0 ? DEFAULT_TOPOLOGY_DEPTH : Math.min(depth, MAX_TOPOLOGY_DEPTH);
+        int cap = maxNodes <= 0 ? DEFAULT_TOPOLOGY_NODES : Math.min(maxNodes, MAX_TOPOLOGY_NODES);
+        Map<Long, Integer> depthOf = new LinkedHashMap<>();
+        depthOf.put(rootId, 0);
+        List<Long> frontier = new ArrayList<>();
+        frontier.add(rootId);
+        Map<Long, LinkRow> linkRows = new LinkedHashMap<>();
         boolean[] truncated = {false};
-        while (!queue.isEmpty()) {
-            long current = queue.poll();
-            int nextDepth = distance.get(current) + 1;
-            if (nextDepth > hops) {
-                continue;
+
+        for (int level = 0; level < hops && !frontier.isEmpty(); level++) {
+            List<Long> next = new ArrayList<>();
+            for (LinkRow r : linkRowsTouching(frontier)) {
+                linkRows.putIfAbsent(r.id(), r);
+                long[] ends = {r.fromId(), r.toId()};
+                for (long id : ends) {
+                    if (depthOf.containsKey(id)) {
+                        continue;
+                    }
+                    if (depthOf.size() >= cap) {
+                        truncated[0] = true;
+                        continue;
+                    }
+                    depthOf.put(id, level + 1);
+                    next.add(id);
+                }
             }
-            jdbc.query("SELECT from_id, to_id, kind, source FROM asset_links WHERE from_id=? OR to_id=?",
-                    rs -> {
-                        long from = rs.getLong(1);
-                        long to = rs.getLong(2);
-                        String kind = rs.getString(3);
-                        String key = from + "|" + to + "|" + kind;
-                        if (seenEdges.add(key)) {
-                            Map<String, Object> edge = new LinkedHashMap<>();
-                            edge.put("fromId", from);
-                            edge.put("toId", to);
-                            edge.put("kind", kind);
-                            edge.put("source", rs.getString(4));
-                            edges.add(edge);
-                        }
-                        long next = from == current ? to : from;
-                        if (distance.containsKey(next)) {
-                            return;
-                        }
-                        if (distance.size() + queue.size() >= cap) {
-                            truncated[0] = true;
-                            return;
-                        }
-                        distance.put(next, nextDepth);
-                        queue.add(next);
-                    }, current, current);
+            frontier = next;
         }
-        List<Map<String, Object>> nodes = new ArrayList<>();
-        for (Map.Entry<Long, Integer> e : distance.entrySet()) {
+
+        Map<Long, Asset> byId = new LinkedHashMap<>();
+        List<TopologyNode> nodes = new ArrayList<>();
+        for (Map.Entry<Long, Integer> e : depthOf.entrySet()) {
             Asset a = get(e.getKey());
             if (a == null) {
                 continue;
             }
-            Map<String, Object> node = new LinkedHashMap<>();
-            node.put("id", a.id);
-            node.put("typeKey", a.typeKey);
-            node.put("naturalKey", a.naturalKey);
-            node.put("name", a.name);
-            node.put("node", a.node);
-            node.put("ignored", a.ignored);
-            node.put("root", a.id == rootId);
-            node.put("depth", e.getValue());
-            nodes.add(node);
+            byId.put(a.id, a);
+            nodes.add(new TopologyNode(a, e.getValue(), a.id == rootId));
         }
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("rootId", rootId);
-        out.put("depth", hops);
-        out.put("truncated", truncated[0]);
-        out.put("nodes", nodes);
-        out.put("edges", edges);
-        return out;
+        nodes.sort(Comparator
+                .comparingInt(TopologyNode::depth)
+                .thenComparing(n -> n.asset().typeKey)
+                .thenComparing(n -> n.asset().naturalKey));
+
+        List<TopologyEdge> edges = new ArrayList<>();
+        for (LinkRow r : linkRows.values()) {
+            Asset from = byId.get(r.fromId());
+            Asset to = byId.get(r.toId());
+            if (from == null || to == null) {
+                continue;
+            }
+            edges.add(new TopologyEdge(r.fromId(), r.toId(), r.kind(), normalizeLinkSource(r.source())));
+        }
+        edges.sort(Comparator
+                .comparing(TopologyEdge::kind)
+                .thenComparing(e -> byId.get(e.fromId()).naturalKey)
+                .thenComparing(e -> byId.get(e.toId()).naturalKey)
+                .thenComparing(TopologyEdge::fromId)
+                .thenComparing(TopologyEdge::toId));
+        return new TopologyResult(rootId, hops, truncated[0], nodes, edges);
+    }
+
+    /** 查询与给定资产集合相关的全部边（出边与入边），按 id 稳定排序。 */
+    private List<LinkRow> linkRowsTouching(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, from_id, to_id, kind, source, created_at FROM asset_links WHERE from_id IN (");
+        List<Object> args = new ArrayList<>();
+        sql.append(placeholders(ids.size())).append(") OR to_id IN (")
+                .append(placeholders(ids.size())).append(") ORDER BY id");
+        args.addAll(ids);
+        args.addAll(ids);
+        return jdbc.query(sql.toString(), (rs, i) -> new LinkRow(
+                rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getString(4),
+                rs.getString(5), rs.getLong(6)), args.toArray());
+    }
+
+    /** 生成 n 个逗号分隔的 SQL 占位符。 */
+    private static String placeholders(int n) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append('?');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 按筛选取关系子图：先按条件选边、再取两端为节点。
+     * 范围在 SQL 里对两端同时下推；返回符合筛选的边总数与是否被上限截断。
+     */
+    public TopologyGraph topologyByFilter(TopologyFilter flt) {
+        TopologyFilter f = flt == null ? new TopologyFilter() : flt;
+        int maxEdges = f.maxEdges <= 0 || f.maxEdges > MAX_TOPOLOGY_EDGES
+                ? MAX_TOPOLOGY_EDGES : f.maxEdges;
+        int maxNodes = f.maxNodes <= 0 || f.maxNodes > MAX_TOPOLOGY_NODES
+                ? MAX_TOPOLOGY_NODES : f.maxNodes;
+        String fromCond = scopeCond("f", f.scopeNodes, f.labelSelectors);
+        String toCond = scopeCond("t", f.scopeNodes, f.labelSelectors);
+        List<Object> args = new ArrayList<>(scopeArgs(f.scopeNodes, f.labelSelectors));
+        args.addAll(scopeArgs(f.scopeNodes, f.labelSelectors));
+
+        StringBuilder where = new StringBuilder(" WHERE 1=1").append(fromCond).append(toCond);
+        if (f.kinds != null && !f.kinds.isEmpty()) {
+            where.append(" AND l.kind IN (").append(placeholders(f.kinds.size())).append(")");
+            args.addAll(f.kinds);
+        }
+        if (f.sources != null && !f.sources.isEmpty()) {
+            where.append(" AND COALESCE(NULLIF(l.source,''),'discovery') IN (")
+                    .append(placeholders(f.sources.size())).append(")");
+            for (String s : f.sources) {
+                args.add(normalizeLinkSource(s));
+            }
+        }
+        if (f.types != null && !f.types.isEmpty()) {
+            String ph = placeholders(f.types.size());
+            where.append(" AND (f.type_key IN (").append(ph).append(") OR t.type_key IN (")
+                    .append(ph).append("))");
+            args.addAll(f.types);
+            args.addAll(f.types);
+        }
+        if (f.nodes != null && !f.nodes.isEmpty()) {
+            String ph = placeholders(f.nodes.size());
+            where.append(" AND (f.node IN (").append(ph).append(") OR t.node IN (")
+                    .append(ph).append("))");
+            args.addAll(f.nodes);
+            args.addAll(f.nodes);
+        }
+        String base = " FROM asset_links l JOIN assets f ON f.id=l.from_id"
+                + " JOIN assets t ON t.id=l.to_id" + where;
+        int total = countBy(jdbc, "SELECT COUNT(*)" + base, new ArrayList<>(args));
+
+        List<Object> rowArgs = new ArrayList<>(args);
+        rowArgs.add(maxEdges + 1);
+        List<LinkRow> raw = jdbc.query(
+                "SELECT l.id, l.from_id, l.to_id, l.kind, l.source, l.created_at" + base
+                        + " ORDER BY l.id LIMIT ?",
+                (rs, i) -> new LinkRow(rs.getLong(1), rs.getLong(2), rs.getLong(3),
+                        rs.getString(4), rs.getString(5), rs.getLong(6)),
+                rowArgs.toArray());
+        boolean truncated = raw.size() > maxEdges;
+        if (truncated) {
+            raw = new ArrayList<>(raw.subList(0, maxEdges));
+        }
+        List<Long> nodeIds = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        for (LinkRow e : raw) {
+            for (long id : new long[]{e.fromId(), e.toId()}) {
+                if (seen.contains(id)) {
+                    continue;
+                }
+                if (nodeIds.size() >= maxNodes) {
+                    truncated = true;
+                    continue;
+                }
+                seen.add(id);
+                nodeIds.add(id);
+            }
+        }
+        Map<Long, Asset> byId = new LinkedHashMap<>();
+        List<TopologyNode> nodes = new ArrayList<>();
+        for (Long id : nodeIds) {
+            Asset a = get(id);
+            if (a == null) {
+                continue;
+            }
+            byId.put(id, a);
+            nodes.add(new TopologyNode(a, 0, false));
+        }
+        nodes.sort(Comparator
+                .comparing((TopologyNode n) -> n.asset().typeKey)
+                .thenComparing(n -> n.asset().naturalKey));
+        List<TopologyEdge> edges = new ArrayList<>();
+        for (LinkRow r : raw) {
+            if (!byId.containsKey(r.fromId()) || !byId.containsKey(r.toId())) {
+                continue;
+            }
+            edges.add(new TopologyEdge(r.fromId(), r.toId(), r.kind(), normalizeLinkSource(r.source())));
+        }
+        return new TopologyGraph(nodes, edges, total, truncated);
+    }
+
+    /**
+     * 按操作关联 ID 查询本次操作改动的资产字段：跨资产、按发生顺序、范围在 SQL 下推。
+     * requestId 为空直接拒绝；limit 上限 500，超出时显式标记截断。
+     */
+    public ChangesByRequestResult changesByRequest(String requestId, List<String> nodes,
+                                                  List<LabelSelector> selectors, int limit) {
+        String rid = requestId == null ? "" : requestId.trim();
+        if (rid.isEmpty()) {
+            throw new IllegalArgumentException("缺少 requestId");
+        }
+        int lim = limit <= 0 || limit > MAX_CHANGES_BY_REQUEST ? MAX_CHANGES_BY_REQUEST : limit;
+        AssetFilter f = new AssetFilter();
+        f.nodes = nodes;
+        f.labelSelectors = selectors;
+        f.ignored = IGNORED_WITH;
+        Where w = assetWhere("a", f);
+        List<Object> args = new ArrayList<>(w.args());
+        args.add(rid);
+        args.add(lim + 1);
+        List<RequestChange> changes = jdbc.query(
+                "SELECT c.id, c.asset_id, c.field, c.old_value, c.new_value, c.source, c.actor,"
+                        + " c.kind, c.at, c.request_id, a.type_key, a.natural_key, a.name, a.node"
+                        + " FROM asset_changes c JOIN assets a ON a.id=c.asset_id" + w.sql()
+                        + " AND c.request_id=? ORDER BY c.at, c.id LIMIT ?",
+                (rs, i) -> new RequestChange(rs.getLong(1), rs.getLong(2),
+                        rs.getString(11), rs.getString(12), rs.getString(13), rs.getString(14),
+                        rs.getString(3), rs.getString(4), rs.getString(5),
+                        rs.getString(6), rs.getString(7), rs.getString(8), rs.getLong(9),
+                        rs.getString(10)),
+                args.toArray());
+        boolean truncated = changes.size() > lim;
+        if (truncated) {
+            changes = new ArrayList<>(changes.subList(0, lim));
+        }
+        return new ChangesByRequestResult(changes, truncated);
     }
 
     // ---- 报告聚合查询（与英招 Go 版 asset store 对齐） ----
@@ -1427,7 +1773,13 @@ public class AssetStore {
     }
 
     /** 按端点类型、关系类型与来源聚合的关系计数。 */
-    public record LinkGroup(String fromType, String kind, String toType, String source, int count) {
+    public record LinkGroup(String fromType, String kind, String toType, String source, int count,
+                            String sampleFromKey, String sampleFromName,
+                            String sampleToKey, String sampleToName) {
+        /** 兼容报告聚合使用的简化构造（不带样本边）。 */
+        public LinkGroup(String fromType, String kind, String toType, String source, int count) {
+            this(fromType, kind, toType, source, count, "", "", "", "");
+        }
     }
 
     /** 关系总览：关系总数、无关系资产数及分组明细。 */
@@ -1583,6 +1935,17 @@ public class AssetStore {
     public LinkOverview linkOverview(ReportFilter scope) {
         List<String> nodes = scope == null ? null : scope.nodes();
         List<LabelSelector> labels = scope == null ? null : scope.labels();
+        return linkOverviewInternal(nodes, labels, false);
+    }
+
+    /** 关系总览（台账接口用）：按授权节点与业务标签范围裁剪。 */
+    public LinkOverview linkOverview(List<String> nodes, List<LabelSelector> labels) {
+        return linkOverviewInternal(nodes, labels, true);
+    }
+
+    /** 关系总览内部实现：两端范围下推，并可附带每组一条样本边。 */
+    private LinkOverview linkOverviewInternal(List<String> nodes, List<LabelSelector> labels,
+                                              boolean withSample) {
         String fromCond = scopeCond("f", nodes, labels);
         String toCond = scopeCond("t", nodes, labels);
         List<Object> fromArgs = scopeArgs(nodes, labels);
@@ -1591,7 +1954,7 @@ public class AssetStore {
         List<Object> groupArgs = new ArrayList<>(fromArgs);
         groupArgs.addAll(toArgs);
         List<LinkGroup> groups = jdbc.query(
-                "SELECT f.type_key, l.kind, t.type_key, l.source, COUNT(*) AS n"
+                "SELECT f.type_key, l.kind, t.type_key, l.source, COUNT(*) AS n, MIN(l.id) AS sid"
                         + " FROM asset_links l"
                         + " JOIN assets f ON f.id=l.from_id"
                         + " JOIN assets t ON t.id=l.to_id"
@@ -1599,8 +1962,40 @@ public class AssetStore {
                         + " GROUP BY f.type_key, l.kind, t.type_key, l.source"
                         + " ORDER BY COUNT(*) DESC, f.type_key, l.kind, t.type_key, l.source",
                 (rs, i) -> new LinkGroup(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getString(4) == null ? "" : rs.getString(4), rs.getInt(5)),
+                        normalizeLinkSource(rs.getString(4)), rs.getInt(5),
+                        "", "", "", ""),
                 groupArgs.toArray());
+        if (withSample && !groups.isEmpty()) {
+            Map<String, String[]> byKey = new LinkedHashMap<>();
+            List<Object> sampleArgs = new ArrayList<>(fromArgs);
+            sampleArgs.addAll(toArgs);
+            jdbc.query("SELECT f.type_key, l.kind, t.type_key, l.source,"
+                    + " f.natural_key, f.name, t.natural_key, t.name"
+                    + " FROM asset_links l"
+                    + " JOIN assets f ON f.id=l.from_id"
+                    + " JOIN assets t ON t.id=l.to_id"
+                    + " WHERE 1=1" + fromCond + toCond
+                    + " ORDER BY l.id", rs -> {
+                String key = rs.getString(1) + "|" + rs.getString(2) + "|"
+                        + rs.getString(3) + "|" + normalizeLinkSource(rs.getString(4));
+                byKey.putIfAbsent(key, new String[]{
+                        rs.getString(5) == null ? "" : rs.getString(5),
+                        rs.getString(6) == null ? "" : rs.getString(6),
+                        rs.getString(7) == null ? "" : rs.getString(7),
+                        rs.getString(8) == null ? "" : rs.getString(8)});
+            }, sampleArgs.toArray());
+            List<LinkGroup> withSamples = new ArrayList<>();
+            for (LinkGroup g : groups) {
+                String[] s = byKey.get(g.fromType() + "|" + g.kind() + "|" + g.toType() + "|" + g.source());
+                if (s == null) {
+                    withSamples.add(g);
+                } else {
+                    withSamples.add(new LinkGroup(g.fromType(), g.kind(), g.toType(), g.source(), g.count(),
+                            s[0], s[1], s[2], s[3]));
+                }
+            }
+            groups = withSamples;
+        }
         int totalLinks = 0;
         for (LinkGroup g : groups) {
             totalLinks += g.count();

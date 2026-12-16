@@ -142,6 +142,15 @@ CREATE TABLE IF NOT EXISTS asset_links (
     UNIQUE(from_id, to_id, kind)
 );
 
+CREATE TABLE IF NOT EXISTS asset_link_suppressions (
+    from_id BIGINT NOT NULL,
+    to_id BIGINT NOT NULL,
+    kind VARCHAR(64) NOT NULL,
+    created_at BIGINT NOT NULL,
+    created_by VARCHAR(128) NOT NULL DEFAULT '',
+    PRIMARY KEY(from_id, to_id, kind)
+);
+
 CREATE TABLE IF NOT EXISTS asset_labels (
     asset_id BIGINT NOT NULL,
     `key` VARCHAR(128) NOT NULL,

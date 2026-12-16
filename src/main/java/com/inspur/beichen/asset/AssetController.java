@@ -12,6 +12,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 
 import java.nio.charset.StandardCharsets;
@@ -479,7 +480,485 @@ public class AssetController {
         return ResponseEntity.ok(Map.of("types", assets.typeModels(modelScope(principal), allowedNodes(principal))));
     }
 
+    // ---- 资产关联与拓扑 ----
+
+    /** 关系总览：按（来源类型 × 关系种类 × 目标类型 × 边来源）聚合计数与无边资产数。 */
+    @GetMapping("/api/v1/assets/link-stats")
+    @RequirePermission("assets:read")
+    public ResponseEntity<?> linkStats(@RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
+                                       AuthPrincipal principal) {
+        AssetStore.LinkOverview ov = assets.linkOverview(allowedNodes(principal), scopeSelectors(principal));
+        List<Map<String, Object>> groups = new ArrayList<>();
+        for (AssetStore.LinkGroup g : ov.groups()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("fromType", g.fromType());
+            item.put("kind", g.kind());
+            item.put("toType", g.toType());
+            item.put("source", g.source());
+            item.put("count", g.count());
+            Map<String, Object> sample = new LinkedHashMap<>();
+            sample.put("fromKey", g.sampleFromKey());
+            if (!g.sampleFromName().isEmpty()) {
+                sample.put("fromName", g.sampleFromName());
+            }
+            sample.put("toKey", g.sampleToKey());
+            if (!g.sampleToName().isEmpty()) {
+                sample.put("toName", g.sampleToName());
+            }
+            item.put("sample", sample);
+            groups.add(item);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("groups", groups);
+        body.put("totalLinks", ov.totalLinks());
+        body.put("assetsWithoutLinks", ov.assetsWithoutLinks());
+        return ResponseEntity.ok(body);
+    }
+
+    /** 全库关系子图：先按筛选选边、再取两端为节点，范围在 SQL 中下推到两端。 */
+    @GetMapping("/api/v1/assets/topology")
+    @RequirePermission("assets:read")
+    public ResponseEntity<?> topologyByFilter(
+            @RequestParam MultiValueMap<String, String> params,
+            @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
+            AuthPrincipal principal) {
+        AssetStore.TopologyFilter filter = new AssetStore.TopologyFilter();
+        filter.kinds = validateKinds(paramValues(params, "kind"));
+        filter.sources = validateSources(paramValues(params, "source"));
+        filter.types = paramValues(params, "type");
+        filter.nodes = paramValues(params, "node");
+        filter.scopeNodes = allowedNodes(principal);
+        filter.labelSelectors = scopeSelectors(principal);
+        filter.maxEdges = intParam(params.getFirst("limit"), 0);
+        AssetStore.TopologyGraph graph = assets.topologyByFilter(filter);
+        Map<Long, String> keys = new LinkedHashMap<>();
+        for (AssetStore.TopologyNode n : graph.nodes()) {
+            keys.put(n.asset().id, nodeKey(n.asset().typeKey, n.asset().naturalKey));
+        }
+        long staleBefore = staleBeforeNow();
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        for (AssetStore.TopologyNode n : graph.nodes()) {
+            nodes.add(topologyNodeView(n.asset(), n.depth(), n.root(), staleBefore));
+        }
+        List<Map<String, Object>> edges = topologyEdgeViews(graph.edges(), keys);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("nodes", nodes);
+        body.put("edges", edges);
+        body.put("total", graph.total());
+        body.put("truncated", graph.truncated());
+        return ResponseEntity.ok(body);
+    }
+
+    /** 按操作关联 ID 查询本次操作改动的资产字段（跨资产、按发生顺序）。 */
+    @GetMapping("/api/v1/assets/changes")
+    @RequirePermission("assets:read")
+    public ResponseEntity<?> changesByRequest(
+            @RequestParam(required = false) String requestId,
+            @RequestParam(required = false) String limit,
+            @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
+            AuthPrincipal principal) {
+        String rid = trim(requestId);
+        if (rid.isEmpty()) {
+            return badRequest("缺少 requestId");
+        }
+        AssetStore.ChangesByRequestResult result = assets.changesByRequest(rid,
+                allowedNodes(principal), scopeSelectors(principal), intParam(limit, 0));
+        List<Map<String, Object>> changes = new ArrayList<>();
+        for (AssetStore.RequestChange c : result.changes()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", c.id());
+            item.put("assetId", c.assetId());
+            item.put("typeKey", c.typeKey());
+            item.put("naturalKey", c.naturalKey());
+            if (c.name() != null && !c.name().isEmpty()) {
+                item.put("name", c.name());
+            }
+            if (c.node() != null && !c.node().isEmpty()) {
+                item.put("node", c.node());
+            }
+            item.put("field", c.field());
+            item.put("old", c.oldValue());
+            item.put("new", c.newValue());
+            item.put("source", c.source());
+            if (c.actor() != null && !c.actor().isEmpty()) {
+                item.put("actor", c.actor());
+            }
+            item.put("kind", c.kind());
+            item.put("at", c.at());
+            changes.add(item);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("requestId", rid);
+        body.put("changes", changes);
+        body.put("truncated", result.truncated());
+        return ResponseEntity.ok(body);
+    }
+
+    /** 某资产的直接关联（出边 + 入边）与已人工隐藏的边；范围外对端整条剔除。 */
+    @GetMapping("/api/v1/assets/{id}/links")
+    @RequirePermission("assets:read")
+    public ResponseEntity<?> links(@PathVariable long id,
+                                   @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
+                                   AuthPrincipal principal) {
+        Asset item = assets.get(id);
+        if (item == null || !visible(principal, item)) {
+            return ResponseEntity.status(404).body(Map.of("error", "资产不存在"));
+        }
+        return ResponseEntity.ok(linksPayload(item, principal));
+    }
+
+    /** 人工建立（或认领）一条关联；幂等，已有采集边会升级为 manual。 */
+    @PostMapping("/api/v1/assets/{id}/links")
+    @RequirePermission("assets:write")
+    public ResponseEntity<?> createLink(@PathVariable long id,
+                                        @RequestBody(required = false) LinkWriteRequest req,
+                                        @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
+                                        AuthPrincipal principal,
+                                        HttpServletRequest request) {
+        Asset item = assets.get(id);
+        if (item == null || !visible(principal, item)) {
+            return ResponseEntity.status(404).body(Map.of("error", "资产不存在"));
+        }
+        if (req == null) {
+            return badRequest("请求体不是合法 JSON");
+        }
+        LinkTarget target = decodeLinkTarget(req.toType(), req.toKey(), req.kind(), req.direction());
+        ResolvedPeer peer = resolvePeer(target, principal);
+        if (peer.error != null) {
+            return peer.error;
+        }
+        long fromId = target.incoming() ? peer.id : item.id;
+        long toId = target.incoming() ? item.id : peer.id;
+        if (fromId == toId) {
+            return badRequest("不能把资产关联到自身");
+        }
+        assets.linkManual(fromId, toId, target.kind());
+        Asset from = target.incoming() ? peer.asset : item;
+        Asset to = target.incoming() ? item : peer.asset;
+        recordAudit(principal, request, 200, "asset.link.create",
+                linkAuditDetail(from, to, target.kind()) + "，source=manual", requestId(request));
+        return ResponseEntity.ok(linksPayload(item, principal));
+    }
+
+    /** 人工解除一条关联（逻辑删除：删边 + 落抑制记录）；寻址只认查询串。 */
+    @DeleteMapping("/api/v1/assets/{id}/links")
+    @RequirePermission("assets:write")
+    public ResponseEntity<?> deleteLink(@PathVariable long id,
+                                        @RequestParam Map<String, String> params,
+                                        @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
+                                        AuthPrincipal principal,
+                                        HttpServletRequest request) {
+        Asset item = assets.get(id);
+        if (item == null || !visible(principal, item)) {
+            return ResponseEntity.status(404).body(Map.of("error", "资产不存在"));
+        }
+        Map<String, String> p = params == null ? Map.of() : params;
+        LinkTarget target = decodeLinkTarget(p.get("toType"), p.get("toKey"), p.get("kind"), p.get("direction"));
+        ResolvedPeer peer = resolvePeer(target, principal);
+        if (peer.error != null) {
+            return peer.error;
+        }
+        long fromId = target.incoming() ? peer.id : item.id;
+        long toId = target.incoming() ? item.id : peer.id;
+        if (fromId == toId) {
+            return badRequest("不能把资产关联到自身");
+        }
+        assets.unlinkManual(fromId, toId, target.kind(), actor(principal));
+        Asset from = target.incoming() ? peer.asset : item;
+        Asset to = target.incoming() ? item : peer.asset;
+        recordAudit(principal, request, 200, "asset.link.delete",
+                linkAuditDetail(from, to, target.kind()) + "，suppressed=true，by=" + actor(principal),
+                requestId(request));
+        return ResponseEntity.ok(linksPayload(item, principal));
+    }
+
+    /** 取消人工抑制，允许采集重新建立这条边（幂等）。 */
+    @PostMapping("/api/v1/assets/{id}/links/restore")
+    @RequirePermission("assets:write")
+    public ResponseEntity<?> restoreLink(@PathVariable long id,
+                                         @RequestBody(required = false) LinkWriteRequest req,
+                                         @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
+                                         AuthPrincipal principal,
+                                         HttpServletRequest request) {
+        Asset item = assets.get(id);
+        if (item == null || !visible(principal, item)) {
+            return ResponseEntity.status(404).body(Map.of("error", "资产不存在"));
+        }
+        if (req == null) {
+            return badRequest("请求体不是合法 JSON");
+        }
+        LinkTarget target = decodeLinkTarget(req.toType(), req.toKey(), req.kind(), req.direction());
+        ResolvedPeer peer = resolvePeer(target, principal);
+        if (peer.error != null) {
+            return peer.error;
+        }
+        long fromId = target.incoming() ? peer.id : item.id;
+        long toId = target.incoming() ? item.id : peer.id;
+        if (fromId == toId) {
+            return badRequest("不能把资产关联到自身");
+        }
+        assets.restoreDiscovered(fromId, toId, target.kind());
+        Asset from = target.incoming() ? peer.asset : item;
+        Asset to = target.incoming() ? item : peer.asset;
+        recordAudit(principal, request, 200, "asset.link.restore",
+                linkAuditDetail(from, to, target.kind()) + "，suppressed=false", requestId(request));
+        return ResponseEntity.ok(linksPayload(item, principal));
+    }
+
+    /** 以某资产为中心、N 跳以内的关系邻域（范围外节点与边一并剔除）。 */
+    @GetMapping("/api/v1/assets/{id}/topology")
+    @RequirePermission("assets:read")
+    public ResponseEntity<?> assetTopology(@PathVariable long id,
+                                           @RequestParam Map<String, String> params,
+                                           @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false)
+                                           AuthPrincipal principal) {
+        Asset item = assets.get(id);
+        if (item == null || !visible(principal, item)) {
+            return ResponseEntity.status(404).body(Map.of("error", "资产不存在"));
+        }
+        Map<String, String> p = params == null ? Map.of() : params;
+        int depth = intParam(p.get("depth"), 0);
+        if (depth <= 0) {
+            depth = AssetStore.DEFAULT_TOPOLOGY_DEPTH;
+        }
+        depth = Math.min(depth, AssetStore.MAX_TOPOLOGY_DEPTH);
+        int maxNodes = intParam(p.get("limit"), 0);
+        if (maxNodes <= 0) {
+            maxNodes = AssetStore.DEFAULT_TOPOLOGY_NODES;
+        }
+        maxNodes = Math.min(maxNodes, AssetStore.MAX_TOPOLOGY_NODES);
+        AssetStore.TopologyResult raw = assets.topologyAround(id, depth, maxNodes);
+        Map<Long, String> keys = new LinkedHashMap<>();
+        long staleBefore = staleBeforeNow();
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        for (AssetStore.TopologyNode n : raw.nodes()) {
+            Asset a = n.asset();
+            if (a == null || !visible(principal, a)) {
+                continue;
+            }
+            keys.put(a.id, nodeKey(a.typeKey, a.naturalKey));
+            nodes.add(topologyNodeView(a, n.depth(), n.root(), staleBefore));
+        }
+        List<Map<String, Object>> edges = topologyEdgeViews(raw.edges(), keys);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("root", nodeKey(item.typeKey, item.naturalKey));
+        body.put("depth", raw.depth());
+        body.put("truncated", raw.truncated());
+        body.put("nodes", nodes);
+        body.put("edges", edges);
+        return ResponseEntity.ok(body);
+    }
+
     // ---- 内部辅助 ----
+
+    /** 组装资产关联载荷：可见的边 + 被人工隐藏的边。 */
+    private Map<String, Object> linksPayload(Asset item, AuthPrincipal principal) {
+        List<Map<String, Object>> links = new ArrayList<>();
+        for (AssetStore.Link l : assets.linksOf(item.id)) {
+            boolean incoming = l.toType().equals(item.typeKey) && l.toKey().equals(item.naturalKey);
+            String peerType = incoming ? l.fromType() : l.toType();
+            String peerKey = incoming ? l.fromKey() : l.toKey();
+            Asset peer = peerAsset(peerType, peerKey, principal);
+            if (peer == null) {
+                continue;
+            }
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("id", l.id());
+            view.put("kind", l.kind());
+            view.put("source", l.source());
+            view.put("direction", incoming ? "in" : "out");
+            view.put("fromType", l.fromType());
+            view.put("fromKey", l.fromKey());
+            view.put("toType", l.toType());
+            view.put("toKey", l.toKey());
+            view.put("peerType", peerType);
+            view.put("peerKey", peerKey);
+            view.put("createdAt", l.createdAt());
+            links.add(view);
+        }
+        List<Map<String, Object>> suppressed = new ArrayList<>();
+        for (AssetStore.SuppressedLink sl : assets.suppressedLinksOf(item.id)) {
+            boolean incoming = sl.toType().equals(item.typeKey) && sl.toKey().equals(item.naturalKey);
+            String peerType = incoming ? sl.fromType() : sl.toType();
+            String peerKey = incoming ? sl.fromKey() : sl.toKey();
+            if (peerAsset(peerType, peerKey, principal) == null) {
+                continue;
+            }
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("kind", sl.kind());
+            view.put("direction", incoming ? "in" : "out");
+            view.put("peerType", peerType);
+            view.put("peerKey", peerKey);
+            view.put("createdAt", sl.createdAt());
+            view.put("createdBy", sl.createdBy());
+            suppressed.add(view);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("links", links);
+        payload.put("suppressed", suppressed);
+        return payload;
+    }
+
+    /** 查找对端资产并判断当前主体是否可见；不存在或不可见返回 null。 */
+    private Asset peerAsset(String peerType, String peerKey, AuthPrincipal principal) {
+        Long peerId = assets.findId(peerType, peerKey);
+        if (peerId == null) {
+            return null;
+        }
+        Asset peer = assets.get(peerId);
+        if (peer == null || !visible(principal, peer)) {
+            return null;
+        }
+        return peer;
+    }
+
+    /** 校验并解析关联寻址参数（类型、对端、关系种类、方向）。 */
+    private static LinkTarget decodeLinkTarget(String toTypeRaw, String toKeyRaw,
+                                               String kindRaw, String directionRaw) {
+        String kind = trim(kindRaw);
+        if (!AssetStore.validLinkKind(kind)) {
+            throw new IllegalArgumentException("未知的资产关联类型: " + kindRaw);
+        }
+        String toType = trim(toTypeRaw);
+        String toKey = trim(toKeyRaw);
+        if (toType.isEmpty() || toKey.isEmpty()) {
+            throw new IllegalArgumentException("必须给出对端资产的 toType 与 toKey");
+        }
+        String direction = trim(directionRaw);
+        boolean incoming;
+        if (direction.isEmpty() || "out".equals(direction)) {
+            incoming = false;
+        } else if ("in".equals(direction)) {
+            incoming = true;
+        } else {
+            throw new IllegalArgumentException("direction 只支持 out / in，实际 " + directionRaw);
+        }
+        return new LinkTarget(toType, toKey, kind, incoming);
+    }
+
+    /** 解析对端资产并做范围校验；对端不存在与不在范围统一返回 404。 */
+    private ResolvedPeer resolvePeer(LinkTarget target, AuthPrincipal principal) {
+        Long peerId = assets.findId(target.peerType(), target.peerKey());
+        Asset peer = peerId == null ? null : assets.get(peerId);
+        if (peer == null || !visible(principal, peer)) {
+            return new ResolvedPeer(-1, null, ResponseEntity.status(404)
+                    .body(Map.of("error", "对端资产不存在或不在可见范围内")));
+        }
+        return new ResolvedPeer(peer.id, peer, null);
+    }
+
+    /** 关联审计明细：两端身份与关系种类。 */
+    private static String linkAuditDetail(Asset from, Asset to, String kind) {
+        return "from=" + from.typeKey + "|" + from.naturalKey + "，to=" + to.typeKey + "|"
+                + to.naturalKey + "，kind=" + kind;
+    }
+
+    /** 解析可重复查询参数：去空白并丢弃空项。 */
+    private static List<String> paramValues(MultiValueMap<String, String> params, String name) {
+        List<String> raw = params == null ? null : params.get(name);
+        List<String> out = new ArrayList<>();
+        if (raw == null) {
+            return out;
+        }
+        for (String v : raw) {
+            String s = trim(v);
+            if (!s.isEmpty()) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    /** 校验关系种类参数：未知值直接 400，不静默放宽。 */
+    private static List<String> validateKinds(List<String> values) {
+        for (String v : values) {
+            if (!AssetStore.validLinkKind(v)) {
+                throw new IllegalArgumentException("未知的关系种类: " + v);
+            }
+        }
+        return values;
+    }
+
+    /** 校验关系来源参数：只允许 discovery / manual。 */
+    private static List<String> validateSources(List<String> values) {
+        for (String v : values) {
+            if (!"discovery".equals(v) && !"manual".equals(v)) {
+                throw new IllegalArgumentException("未知的关系来源: " + v);
+            }
+        }
+        return values;
+    }
+
+    /** 拓扑节点标识：typeKey|naturalKey（与前端寻址一致）。 */
+    private static String nodeKey(String typeKey, String naturalKey) {
+        return (typeKey == null ? "" : typeKey) + "|" + (naturalKey == null ? "" : naturalKey);
+    }
+
+    /** 内置类型中文标题；自定义类型回退为 key。 */
+    private static String typeTitle(String typeKey) {
+        return switch (typeKey == null ? "" : typeKey) {
+            case AssetStore.TYPE_HOST -> "主机";
+            case AssetStore.TYPE_MIDDLEWARE -> "中间件实例";
+            case AssetStore.TYPE_POD -> "容器（Pod）";
+            case AssetStore.TYPE_WORKLOAD -> "工作负载";
+            case AssetStore.TYPE_SERVICE -> "K8s 服务";
+            case AssetStore.TYPE_MIDDLEWARE_CLUSTER -> "中间件集群";
+            default -> typeKey == null ? "" : typeKey;
+        };
+    }
+
+    /** 把拓扑节点转换为对外视图（字段与 Go 版对齐）。 */
+    private static Map<String, Object> topologyNodeView(Asset a, int depth, boolean root, long staleBefore) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("key", nodeKey(a.typeKey, a.naturalKey));
+        view.put("id", a.id);
+        view.put("typeKey", a.typeKey);
+        view.put("typeTitle", typeTitle(a.typeKey));
+        view.put("naturalKey", a.naturalKey);
+        view.put("name", nullToEmpty(a.name));
+        view.put("node", nullToEmpty(a.node));
+        view.put("status", a.status(staleBefore));
+        String owner = a.owner();
+        if (!owner.isEmpty()) {
+            view.put("owner", owner);
+        }
+        if (a.ignored) {
+            view.put("ignored", true);
+        }
+        if (root) {
+            view.put("root", true);
+        }
+        view.put("depth", depth);
+        return view;
+    }
+
+    /** 把拓扑边转换为对外视图；端点不在节点集合内的边丢弃。 */
+    private static List<Map<String, Object>> topologyEdgeViews(List<AssetStore.TopologyEdge> edges,
+                                                                Map<Long, String> keys) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (AssetStore.TopologyEdge e : edges) {
+            String from = keys.get(e.fromId());
+            String to = keys.get(e.toId());
+            if (from == null || to == null) {
+                continue;
+            }
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("from", from);
+            view.put("to", to);
+            view.put("kind", e.kind());
+            view.put("source", e.source());
+            out.add(view);
+        }
+        return out;
+    }
+
+    /** 关联寻址解析结果。 */
+    private record LinkTarget(String peerType, String peerKey, String kind, boolean incoming) {
+    }
+
+    /** 对端解析结果：成功时带资产，失败时带 404 响应。 */
+    private record ResolvedPeer(long id, Asset asset, ResponseEntity<?> error) {
+    }
 
     /** 解析列表/摘要/导出共用的筛选参数。 */
     private AssetStore.AssetFilter parseFilter(Map<String, String> params, AuthPrincipal principal) {
@@ -939,5 +1418,9 @@ public class AssetController {
     /** 类型模型保存请求体。 */
     public record TypeModelRequest(List<String> runtimeFields, List<String> focusFields,
                                    Map<String, AssetTypeSchema.AttrMeta> attrMeta) {
+    }
+
+    /** 关联写操作请求体（建立与取消抑制共用）。 */
+    public record LinkWriteRequest(String toType, String toKey, String kind, String direction) {
     }
 }
