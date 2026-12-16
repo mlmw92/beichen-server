@@ -4,6 +4,8 @@ import com.inspur.beichen.auth.RequirePermission;
 import com.inspur.beichen.config.LegacyConfig;
 import com.inspur.beichen.dial.DialStatusService;
 import com.inspur.beichen.ingest.AgentAuth;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.LinkedHashMap;
@@ -24,6 +26,8 @@ public class SystemController {
     private final DialStatusService dialStatus;
     /** 就绪探针检查服务。 */
     private final ReadinessService readiness;
+    /** 管理端登录认证配置（用于安装信息的密钥保护判断）。 */
+    private LegacyConfig.Auth authConfig;
 
     /** 注入 Agent 认证、拨测状态与就绪检查依赖。 */
     public SystemController(LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
@@ -32,6 +36,12 @@ public class SystemController {
         this.agentAuthCheck = agentAuthCheck;
         this.dialStatus = dialStatus;
         this.readiness = readiness;
+    }
+
+    /** 可选注入管理端登录认证配置（安装信息在未开启登录认证时拒绝下发 Agent 密钥）。 */
+    @Autowired(required = false)
+    public void setAuthConfig(LegacyConfig.Auth authConfig) {
+        this.authConfig = authConfig;
     }
 
     /** 返回服务名称、版本与构建时间（当前构建时间留空）。 */
@@ -63,13 +73,19 @@ public class SystemController {
     }
 
     /**
-     * 生成 Agent/Edge/Hub 安装命令与模板（需 agent:secret:read 权限）。
+     * 生成 Agent/Edge/Hub 安装命令与完整代理模板（需 agent:secret:read 权限）。
      * serverURL 优先取 X-Forwarded-Proto/Host，再回退到 Host 与本地监听端口；
-     * 启用 Agent 认证时把 --secret 拼进命令并单独返回。
+     * 启用 Agent 认证时把 --secret 拼进命令并单独返回；若 Agent 认证开启但登录认证未开启，
+     * 无法确认请求者为管理员，返回 403 避免匿名获取 Agent 密钥。
      */
     @GetMapping("/api/v1/install-info")
     @RequirePermission("agent:secret:read")
-    public Map<String, Object> installInfo(jakarta.servlet.http.HttpServletRequest request) {
+    public ResponseEntity<?> installInfo(jakarta.servlet.http.HttpServletRequest request) {
+        // 与 Go 版一致：Agent 密钥是长期凭据，登录认证关闭时拒绝下发含密钥的安装命令
+        if (agentAuth.enabled() && (authConfig == null || !authConfig.enabled())) {
+            return ResponseEntity.status(403).body(Map.of("error",
+                    "Agent 接入认证已开启，请先开启 Server 登录认证后获取安装信息"));
+        }
         String scheme = request.getHeader("X-Forwarded-Proto");
         if (scheme == null || scheme.isBlank()) {
             scheme = request.getScheme();
@@ -84,29 +100,71 @@ public class SystemController {
         String srv = scheme + "://" + host;
         String secretPart = agentAuth.enabled() && agentAuth.secret() != null && !agentAuth.secret().isBlank()
                 ? " --secret " + agentAuth.secret() : "";
-        String command = "curl -fsSL " + srv + "/install/agent-install.sh | bash -s -- --server " + srv +
-                " --base-url " + srv + "/bin --yes" + secretPart;
+        String command = "curl -fsSL " + srv + "/install/agent-install.sh | bash -s -- --server " + srv + secretPart;
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("serverURL", srv);
         body.put("command", command);
         body.put("authEnabled", agentAuth.enabled());
+        // 已格式化为 " --secret xxx" 便于前端直接拼接代理命令
         body.put("secret", secretPart);
-        body.put("proxyTemplates", Map.of(
-                "edge", Map.of("command", "curl -fsSL " + srv + "/install/agent-install.sh | bash -s -- --mode edge" +
-                        " --listen :18080 --hub-addr <HUB_IP>:8443 --server " + srv + " --base-url " + srv + "/bin" + secretPart),
-                "agent", Map.of("command", command),
-                "hub", Map.of("command", "curl -fsSL " + srv + "/install/agent-install.sh | bash -s -- --mode hub" +
-                        " --listen :8443 --server " + srv + secretPart)));
-        return body;
+        body.put("proxyTemplates", proxyTemplates(srv, secretPart));
+        return ResponseEntity.ok(body);
     }
 
-    /** Agent 校验自身密钥是否有效：错误返回 401，正确返回 ok。 */
+    /** 构造网闸代理场景的 edge/agent/hub 命令与 YAML 配置模板（占位符由部署人员替换）。 */
+    private static Map<String, Object> proxyTemplates(String srv, String secretPart) {
+        Map<String, Object> edge = new LinkedHashMap<>();
+        edge.put("command", "curl -fsSL http://<EDGE_DOWNLOAD_HOST>:8080/install/agent-install.sh | bash -s --" +
+                " --mode edge --listen :18080 --hub-addr <HUB_IP>:8443 --server http://<EDGE_REPORT_HOST>:8080" +
+                " --base-url http://<EDGE_DOWNLOAD_HOST>:8080/bin --tls-cert /path/edge.crt --tls-key /path/edge.key" +
+                " --tls-ca /path/ca.crt" + secretPart);
+        edge.put("config", "mode: \"edge\"\n" +
+                "serverURL: \"http://<EDGE_REPORT_HOST>:8080\"\n" +
+                "proxy:\n" +
+                "  listen: \":18080\"\n" +
+                "  hubAddr: \"<HUB_IP>:8443\"\n" +
+                "  tlsCert: \"/path/edge.crt\"\n" +
+                "  tlsKey: \"/path/edge.key\"\n" +
+                "  tlsCa: \"/path/ca.crt\"\n" +
+                "  bufferSize: 1000\n" +
+                "  poolSize: 2\n");
+        Map<String, Object> agent = new LinkedHashMap<>();
+        agent.put("command", "curl -fsSL http://<EDGE_IP>:18080/install/agent-install.sh | bash -s --" +
+                " --server http://<EDGE_IP>:18080 --base-url http://<EDGE_IP>:18080/bin --yes" + secretPart);
+        Map<String, Object> hub = new LinkedHashMap<>();
+        hub.put("command", "curl -fsSL " + srv + "/install/agent-install.sh | bash -s -- --mode hub" +
+                " --listen :8443 --server " + srv + " --tls-cert /path/hub.crt --tls-key /path/hub.key" +
+                " --tls-ca /path/ca.crt" + secretPart);
+        hub.put("config", "mode: \"hub\"\n" +
+                "serverURL: \"" + srv + "\"\n" +
+                "proxy:\n" +
+                "  listen: \":8443\"\n" +
+                "  tlsCert: \"/path/hub.crt\"\n" +
+                "  tlsKey: \"/path/hub.key\"\n" +
+                "  tlsCa: \"/path/ca.crt\"\n");
+        Map<String, Object> templates = new LinkedHashMap<>();
+        templates.put("edge", edge);
+        templates.put("agent", agent);
+        templates.put("hub", hub);
+        return templates;
+    }
+
+    /** Agent 校验自身密钥是否有效：认证关闭返回 ok+authEnabled=false；开启时密钥不匹配 401。 */
     @GetMapping("/api/v1/agent/check")
-    public org.springframework.http.ResponseEntity<?> agentCheck(
+    public ResponseEntity<?> agentCheck(
             @RequestHeader(value = "X-Agent-Secret", required = false) String secret) {
-        if (!agentAuthCheck.authorized(secret)) {
-            return org.springframework.http.ResponseEntity.status(401).body(Map.of("error", "unauthorized"));
+        if (!agentAuth.enabled()) {
+            Map<String, Object> ok = new LinkedHashMap<>();
+            ok.put("ok", true);
+            ok.put("authEnabled", false);
+            return ResponseEntity.ok(ok);
         }
-        return org.springframework.http.ResponseEntity.ok(Map.of("status", "ok"));
+        if (!agentAuthCheck.authorized(secret)) {
+            return ResponseEntity.status(401).body(Map.of("error", "secret mismatch"));
+        }
+        Map<String, Object> ok = new LinkedHashMap<>();
+        ok.put("ok", true);
+        ok.put("authEnabled", true);
+        return ResponseEntity.ok(ok);
     }
 }
