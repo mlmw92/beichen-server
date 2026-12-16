@@ -41,6 +41,7 @@ class GeoipControllerTest {
         mvc.perform(get("/api/v1/system/geoip"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.source").value("builtin"))
+                .andExpect(jsonPath("$.error").doesNotExist())
                 .andExpect(jsonPath("$.loaded").value(true))
                 .andExpect(jsonPath("$.editable").value(true))
                 .andExpect(jsonPath("$.samples.length()").value(3))

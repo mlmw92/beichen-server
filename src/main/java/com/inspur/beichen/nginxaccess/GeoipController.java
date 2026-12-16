@@ -140,7 +140,8 @@ public class GeoipController {
         body.put("sha256", info.sha256());
         body.put("updatedAt", info.updatedAt());
         body.put("loaded", info.loaded());
-        if (info.error() != null) {
+        // 与 Go 版 error 字段 omitempty 口径一致：无错误时不输出
+        if (info.error() != null && !info.error().isEmpty()) {
             body.put("error", info.error());
         }
         body.put("editable", !db.overridePath().isEmpty());
