@@ -48,21 +48,48 @@ public class AuditStore {
     }
 
     /**
+     * 审计链校验发现的结构化断点，供前端逐条展示。
+     *
+     * @param seq    出问题的审计事件序号
+     * @param reason 机器可读原因：hash-mismatch / unattributable-gap / key-mismatch 等
+     * @param detail 面向操作者的中文说明
+     */
+    public record VerifyBreak(long seq, String reason, String detail) {
+    }
+
+    /**
+     * 校验报告中暴露的裁剪区间信息。
+     *
+     * @param from     起始序号
+     * @param to       结束序号
+     * @param headHash 区间末条哈希
+     * @param rows     裁剪条数
+     * @param macValid 裁剪记录签名是否有效
+     */
+    public record PrunedSegmentInfo(long from, long to, String headHash, int rows, boolean macValid) {
+    }
+
+    /**
      * 审计链校验报告。
      *
-     * @param ok          是否全部通过（无断链、无密钥不匹配）
-     * @param total       事件总数
-     * @param chained     已入链事件数
-     * @param unchained   未入链事件数（seq=0）
-     * @param broken      断链或签名不匹配数量
-     * @param keyMismatch 密钥指纹不匹配数量
-     * @param headHash    链尾哈希
-     * @param keyFp       当前密钥指纹
-     * @param problems    问题描述列表
+     * @param ok             是否全部通过（无断链、无密钥不匹配）
+     * @param total          事件总数
+     * @param chained        已入链事件数
+     * @param unchained      未入链事件数（seq=0）
+     * @param broken         断链或签名不匹配数量
+     * @param keyMismatch    密钥指纹不匹配数量
+     * @param headHash       链尾哈希
+     * @param keyFp          当前密钥指纹
+     * @param problems       问题描述列表
+     * @param verifiedFrom   本次校验覆盖的首个序号（无事件时为 0）
+     * @param verifiedTo     本次校验覆盖的末个序号（无事件时为 0）
+     * @param breaks         结构化断点列表
+     * @param prunedSegments 裁剪区间列表（含签名有效性）
      */
     public record VerifyReport(boolean ok, long total, long chained, long unchained,
                                long broken, long keyMismatch, String headHash, String keyFp,
-                               List<String> problems) {
+                               List<String> problems, long verifiedFrom, long verifiedTo,
+                               List<VerifyBreak> breaks, List<PrunedSegmentInfo> prunedSegments) {
     }
 
     /** 审计摘要 JSON 序列化器。 */
@@ -224,15 +251,21 @@ public class AuditStore {
         long broken = 0;
         long keyMismatch = 0;
         List<String> problems = new ArrayList<>();
+        List<VerifyBreak> breaks = new ArrayList<>();
+        List<PrunedSegmentInfo> prunedInfos = new ArrayList<>();
         boolean chainEnabled = key != null && key.length > 0;
         List<PrunedSeg> validSegs = new ArrayList<>();
         if (chainEnabled) {
             for (PrunedSeg seg : loadPrunedSegments()) {
-                if (seg.macValid(key)) {
+                boolean valid = seg.macValid(key);
+                prunedInfos.add(new PrunedSegmentInfo(seg.fromSeq, seg.toSeq, seg.headHash, seg.rows, valid));
+                if (valid) {
                     validSegs.add(seg);
                 } else {
                     broken++;
                     problems.add("裁剪记录 [" + seg.fromSeq + "," + seg.toSeq + "] 签名无效");
+                    breaks.add(new VerifyBreak(seg.toSeq, "pruned-segment-mac-mismatch",
+                            "裁剪记录 [" + seg.fromSeq + "," + seg.toSeq + "] 签名无效"));
                 }
             }
         }
@@ -244,6 +277,7 @@ public class AuditStore {
             if (!nz(e.keyFp).equals(nz(keyFp))) {
                 keyMismatch++;
                 problems.add("seq=" + e.seq + " 密钥指纹不匹配");
+                breaks.add(new VerifyBreak(e.seq, "key-mismatch", "该行由其他密钥签名，无法用当前密钥验证"));
                 prevHash = e.hash;
                 prevSeq = e.seq;
                 first = false;
@@ -252,6 +286,7 @@ public class AuditStore {
             if (chainEnabled && !digest(e.seq, nz(e.prevHash), e).equals(nz(e.hash))) {
                 broken++;
                 problems.add("seq=" + e.seq + " 签名不匹配");
+                breaks.add(new VerifyBreak(e.seq, "hash-mismatch", "这一行的内容与签名对不上"));
                 prevHash = e.hash;
                 prevSeq = e.seq;
                 first = false;
@@ -261,20 +296,28 @@ public class AuditStore {
                 if (!nz(e.prevHash).isEmpty() && !matchesPrunedHead(validSegs, e.seq - 1, e.prevHash)) {
                     broken++;
                     problems.add("seq=" + e.seq + " prev_hash 不连续");
+                    breaks.add(new VerifyBreak(e.seq, "unattributable-gap",
+                            "第 1.." + (e.seq - 1) + " 条不见了，且不在任何合法裁剪记录里"));
                 }
             } else if (e.seq == prevSeq + 1) {
                 if (!nz(e.prevHash).equals(nz(prevHash))) {
                     broken++;
                     problems.add("seq=" + e.seq + " prev_hash 不连续");
+                    breaks.add(new VerifyBreak(e.seq, "prev-hash-mismatch",
+                            "第 " + e.seq + " 条的 prev_hash 与上一条不连续"));
                 }
             } else {
                 PrunedSeg cover = coveringSegment(validSegs, prevSeq + 1, e.seq - 1);
                 if (cover == null) {
                     broken++;
                     problems.add("seq=" + e.seq + " prev_hash 不连续");
+                    breaks.add(new VerifyBreak(e.seq, "unattributable-gap",
+                            "第 " + (prevSeq + 1) + ".." + (e.seq - 1) + " 条不见了，且不在任何合法裁剪记录里"));
                 } else if (cover.toSeq == e.seq - 1 && !cover.headHash.equals(nz(e.prevHash))) {
                     broken++;
                     problems.add("seq=" + e.seq + " prev_hash 不连续");
+                    breaks.add(new VerifyBreak(e.seq, "unattributable-gap",
+                            "第 " + e.seq + " 条跨越裁剪区间，但 prev_hash 与裁剪末条 hash 不一致"));
                 }
             }
             prevHash = e.hash;
@@ -282,8 +325,10 @@ public class AuditStore {
             first = false;
             head = e.hash;
         }
+        long verifiedFrom = events.isEmpty() ? 0 : events.get(0).seq;
+        long verifiedTo = events.isEmpty() ? 0 : events.get(events.size() - 1).seq;
         return new VerifyReport(broken == 0 && keyMismatch == 0, total, events.size(), unchained,
-                broken, keyMismatch, head, keyFp, problems);
+                broken, keyMismatch, head, keyFp, problems, verifiedFrom, verifiedTo, breaks, prunedInfos);
     }
 
     /** 删除早于 beforeMs 的审计事件，返回删除条数（链启用时同步记录合法裁剪区间）。 */

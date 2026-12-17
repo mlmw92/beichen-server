@@ -80,6 +80,28 @@ public class AuditController {
         body.put("headHash", report.headHash());
         body.put("keyFingerprint", report.keyFp());
         body.put("problems", report.problems());
+        // 前端审计页按 Go 版契约读取以下字段：覆盖区间、不可验条数、结构化断点与裁剪区间
+        body.put("verifiedFrom", report.verifiedFrom());
+        body.put("verifiedTo", report.verifiedTo());
+        body.put("rowsChecked", report.chained());
+        body.put("unchainedRows", report.unchained());
+        body.put("keyMismatchRows", report.keyMismatch());
+        body.put("breaks", report.breaks().stream().map(b -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("seq", b.seq());
+            item.put("reason", b.reason());
+            item.put("detail", b.detail());
+            return item;
+        }).toList());
+        body.put("prunedSegments", report.prunedSegments().stream().map(s -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("from", s.from());
+            item.put("to", s.to());
+            item.put("headHash", s.headHash());
+            item.put("rows", s.rows());
+            item.put("macValid", s.macValid());
+            return item;
+        }).toList());
         return body;
     }
 

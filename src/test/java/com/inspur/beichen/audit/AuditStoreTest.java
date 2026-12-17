@@ -176,6 +176,50 @@ class AuditStoreTest {
         assertTrue(report.problems().stream().anyMatch(p -> p.contains("裁剪记录")));
     }
 
+    @Test
+    void verifyReportsStructuredBreaksForMissingHistory() {
+        JdbcTemplate jdbc = TestDb.newJdbc();
+        AuditStore store = new AuditStore(jdbc, KEY, fingerprint(KEY));
+        store.record(event("a", "ops", "create"));
+        store.record(event("b", "ops", "update"));
+        store.record(event("c", "ops", "delete"));
+        jdbc.update("DELETE FROM audit_events WHERE seq=2");
+
+        AuditStore.VerifyReport report = store.verify();
+
+        assertFalse(report.ok());
+        assertEquals(1, report.verifiedFrom());
+        assertEquals(3, report.verifiedTo());
+        assertEquals(2, report.chained());
+        assertEquals(1, report.breaks().size());
+        AuditStore.VerifyBreak b = report.breaks().get(0);
+        assertEquals(3, b.seq());
+        assertEquals("unattributable-gap", b.reason());
+        assertTrue(b.detail().contains("2"), b.detail());
+    }
+
+    @Test
+    void verifyReportsHashMismatchReasonAndPrunedSegments() {
+        JdbcTemplate jdbc = TestDb.newJdbc();
+        AuditStore store = new AuditStore(jdbc, KEY, fingerprint(KEY));
+        store.record(eventAt(1000, "old", "ops", "create"));
+        store.record(eventAt(2000, "mid", "ops", "update"));
+        store.record(eventAt(3000, "new", "ops", "delete"));
+        store.prune(2000);
+
+        AuditStore.VerifyReport afterPrune = store.verify();
+        assertTrue(afterPrune.ok(), afterPrune.problems().toString());
+        assertEquals(1, afterPrune.prunedSegments().size());
+        assertEquals(1, afterPrune.prunedSegments().get(0).from());
+        assertEquals(1, afterPrune.prunedSegments().get(0).to());
+        assertTrue(afterPrune.prunedSegments().get(0).macValid());
+
+        jdbc.update("UPDATE audit_events SET detail='tampered' WHERE seq=2");
+        AuditStore.VerifyReport tampered = store.verify();
+        assertFalse(tampered.ok());
+        assertTrue(tampered.breaks().stream().anyMatch(b -> b.seq() == 2 && "hash-mismatch".equals(b.reason())));
+    }
+
     private static AuditEvent eventAt(long timeMs, String id, String category, String action) {
         AuditEvent e = event(id, category, action);
         e.time = Instant.ofEpochMilli(timeMs);

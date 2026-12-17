@@ -66,4 +66,32 @@ class AuditControllerTest {
         assertTrue(csv.startsWith("time,user,method,path,status,remoteIP,sourceLocation,succeeded,category,action,detail\n"));
         assertTrue(csv.contains("中国 江苏 南京"));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void verifyExposesFieldsExpectedByAuditView() {
+        var jdbc = TestDb.newJdbc();
+        byte[] key = new byte[32];
+        for (int i = 0; i < key.length; i++) key[i] = (byte) i;
+        AuditStore chained = new AuditStore(jdbc, key, "testfp");
+        chained.record(event("127.0.0.1", null));
+        chained.record(event("127.0.0.1", null));
+        chained.record(event("127.0.0.1", null));
+        jdbc.update("DELETE FROM audit_events WHERE seq=2");
+
+        Map<String, Object> body = new AuditController(chained).verify();
+
+        assertEquals(true, body.get("enabled"));
+        assertEquals(1, ((Number) body.get("verifiedFrom")).intValue());
+        assertEquals(3, ((Number) body.get("verifiedTo")).intValue());
+        assertEquals(2, ((Number) body.get("rowsChecked")).intValue());
+        assertEquals(0, ((Number) body.get("unchainedRows")).intValue());
+        assertEquals(0, ((Number) body.get("keyMismatchRows")).intValue());
+        List<Map<String, Object>> breaks = (List<Map<String, Object>>) body.get("breaks");
+        assertEquals(1, breaks.size());
+        assertEquals(3, ((Number) breaks.get(0).get("seq")).intValue());
+        assertEquals("unattributable-gap", breaks.get(0).get("reason"));
+        assertTrue(String.valueOf(breaks.get(0).get("detail")).contains("2"));
+        assertTrue(((List<?>) body.get("prunedSegments")).isEmpty());
+    }
 }

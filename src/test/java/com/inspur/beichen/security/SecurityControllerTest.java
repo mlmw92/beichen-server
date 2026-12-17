@@ -342,6 +342,70 @@ class SecurityControllerTest {
     }
 
     @Test
+    void exportComplianceMatrixSupportsFullScale2000x100AndSanitizesCells() {
+        registerNode("host-0000", "g1", "10.0.0.10");
+        registerNode("host-0001", "g1", "10.0.0.11");
+        // 大样本：2000 台 × 100 项 = 200000 格，正好等于上限
+        for (int h = 0; h < 2000; h++) {
+            String node = String.format("host-%04d", h);
+            SecurityBaselineItem[] items = new SecurityBaselineItem[100];
+            for (int c = 0; c < 100; c++) {
+                String key = String.format("check_%03d", c);
+                String name = (h == 0 && c == 0) ? "=HYPERLINK(\"http://evil\")" : "检查项 " + c;
+                items[c] = item(key, name, (h + c) % 2 == 0);
+            }
+            security.ingest(node, null, baseline(node, 60 + (h % 40), 1_791_353_871_785L, items));
+        }
+        nodes.setDisplayName("host-0000", "+SUM(A1:A2)");
+        nodes.setDisplayName("host-0001", "@cmd");
+
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/security/baselines/export");
+        ResponseEntity<?> res = controller().exportBaselines(global("security:export"), req);
+
+        assertEquals(200, res.getStatusCode().value());
+        byte[] raw = (byte[]) res.getBody();
+        String text = new String(raw, 3, raw.length - 3, StandardCharsets.UTF_8);
+        List<List<String>> rows = parseCsv(text);
+        assertEquals(2001, rows.size(), "表头 + 2000 台主机");
+        assertEquals(105, rows.get(0).size(), "5 个固定列 + 100 个检查项");
+        List<String> first = rows.get(1);
+        assertEquals("host-0000", first.get(0));
+        assertTrue(first.get(1).startsWith("'+SUM"), "显示名公式注入需消毒: " + first.get(1));
+        assertTrue(rows.get(0).get(5).startsWith("'=HYPERLINK"), "检查项名称公式注入需消毒: " + rows.get(0).get(5));
+        assertEquals("通过", first.get(5), "第 1 台第 1 项 (0+0 偶数) 通过");
+        List<String> second = rowOf(rows, "host-0001");
+        assertTrue(second.get(1).startsWith("'@cmd"), "以 @ 开头的显示名需消毒: " + second.get(1));
+        assertEquals(2000, rows.stream().filter(r -> r.size() == 105).count() - 1, "每台主机一行均 105 列");
+        List<AuditEvent> logs = audit.list(10, null, "security");
+        assertEquals(1, logs.size());
+        assertEquals("导出合规矩阵 2000 台 × 100 项", logs.get(0).detail);
+    }
+
+    @Test
+    void exportRejectsMatrixOverHostOrCellLimit() {
+        for (int h = 0; h < 2001; h++) {
+            String node = String.format("host-%04d", h);
+            security.ingest(node, null, baseline(node, 60, 1, item("k1", "项1", true)));
+        }
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/security/baselines/export");
+        ResponseEntity<?> res = controller().exportBaselines(global("security:export"), req);
+        assertEquals(400, res.getStatusCode().value());
+        assertTrue(((String) body(res).get("error")).contains("超过单次导出上限"));
+    }
+
+    @Test
+    void sanitizeCSVCellNeutralizesAllFormulaPrefixes() {
+        assertEquals("'=1+1", SecurityController.sanitizeCSVCell("=1+1"));
+        assertEquals("'+1", SecurityController.sanitizeCSVCell("+1"));
+        assertEquals("'-1", SecurityController.sanitizeCSVCell("-1"));
+        assertEquals("'@x", SecurityController.sanitizeCSVCell("@x"));
+        assertEquals("'\t1", SecurityController.sanitizeCSVCell("\t1"));
+        assertEquals("'\r1", SecurityController.sanitizeCSVCell("\r1"));
+        assertEquals("正常文本", SecurityController.sanitizeCSVCell("正常文本"));
+        assertEquals("", SecurityController.sanitizeCSVCell(null));
+    }
+
+    @Test
     void permissionAnnotationsMatchPermissionMatrix() throws Exception {
         Map<String, String> expected = Map.of(
                 "summary", "security:read",
