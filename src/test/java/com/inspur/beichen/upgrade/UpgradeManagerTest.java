@@ -233,6 +233,35 @@ class UpgradeManagerTest {
     }
 
     @Test
+    void applyAgentOnlyPackageWritesComponentVersionAndDoesNotRestart() throws Exception {
+        String arch = UpgradeManager.currentArch();
+        seedCurrentInstall(arch);
+        UpgradeManager m = manager("1.0.0");
+        AtomicBoolean restarted = new AtomicBoolean();
+        m.setRestarter(() -> restarted.set(true));
+        Map<String, Object> agentComp = new LinkedHashMap<>();
+        agentComp.put("name", "agent");
+        agentComp.put("arch", arch);
+        agentComp.put("source", "agent");
+        agentComp.put("action", "replace");
+        agentComp.put("mode", "0755");
+        agentComp.put("version", "1.45.2");
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("manifest.json", new ObjectMapper().writeValueAsBytes(
+                manifest("9.9.9", null, "agent release", List.of(agentComp))));
+        entries.put("agent", "new-agent-1.45.2".getBytes(StandardCharsets.UTF_8));
+        m.upload(tarGz("pkg/", entries));
+
+        UpgradeTask task = m.apply("tester");
+
+        assertEquals("success", task.status);
+        assertFalse(restarted.get(), "仅替换 agent 不应重启 server");
+        assertEquals("1.45.2", Files.readString(tmp.resolve("agent-dist/agent/VERSION")).trim());
+        assertEquals("new-agent-1.45.2",
+                Files.readString(tmp.resolve("agent-dist/agent/linux/" + arch + "/agent")));
+    }
+
+    @Test
     void applyReplacesServerWebAgentAndScriptBacksUpAndRecordsHistory() throws Exception {
         String arch = UpgradeManager.currentArch();
         seedCurrentInstall(arch);
@@ -250,6 +279,7 @@ class UpgradeManagerTest {
         assertEquals("new-server-1.1.0", Files.readString(tmp.resolve("bin/monitor-server")));
         assertEquals("new-web-1.1.0", Files.readString(tmp.resolve("web/index.html")));
         assertEquals("new-agent-1.1.0", Files.readString(tmp.resolve("agent-dist/agent/linux/" + arch + "/agent")));
+        assertEquals("1.1.0", Files.readString(tmp.resolve("agent-dist/agent/VERSION")).trim());
         assertEquals("new-script-1.1.0", Files.readString(tmp.resolve("deploy/agent-install.sh")));
         assertFalse(Files.exists(tmp.resolve("upgrades/unpacked").resolve(uploaded.id)), "成功后清理解压目录");
 

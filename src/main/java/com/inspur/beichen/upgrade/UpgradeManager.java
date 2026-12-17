@@ -3,6 +3,7 @@ package com.inspur.beichen.upgrade;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.inspur.beichen.node.AgentUpgradeService;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.slf4j.Logger;
@@ -555,6 +556,7 @@ public class UpgradeManager {
             }
 
             // 3) 新 agent 复制到自带 CDN；不主动推送主机升级（由 Agent 升级接口按需下发）
+            String agentVersion = null;
             for (UpgradeComponent c : comps) {
                 if (!"agent".equals(c.name) || c.arch == null || c.arch.isEmpty()) {
                     continue;
@@ -578,8 +580,20 @@ public class UpgradeManager {
                 try {
                     replaceFileAtomic(src, dest, 0755);
                     agentUpdated = true;
+                    // 组件级版本优先，缺省沿用升级包版本，写入 CDN 版本标记供主机列表比较
+                    String v = c.version == null || c.version.isBlank() ? version : c.version.trim();
+                    if (v != null && !v.isBlank()) {
+                        agentVersion = v;
+                    }
                 } catch (IOException e) {
                     applyErrors.add("复制 agent (" + c.arch + ") 失败: " + e.getMessage());
+                }
+            }
+            if (agentVersion != null) {
+                try {
+                    AgentUpgradeService.writeLatestVersion(cfg.agentBinDir(), agentVersion);
+                } catch (IOException e) {
+                    applyErrors.add("写入 Agent 版本标记失败: " + e.getMessage());
                 }
             }
 

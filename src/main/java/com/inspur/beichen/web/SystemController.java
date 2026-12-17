@@ -4,6 +4,7 @@ import com.inspur.beichen.auth.RequirePermission;
 import com.inspur.beichen.config.LegacyConfig;
 import com.inspur.beichen.dial.DialStatusService;
 import com.inspur.beichen.ingest.AgentAuth;
+import com.inspur.beichen.node.AgentUpgradeService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -26,16 +27,20 @@ public class SystemController {
     private final DialStatusService dialStatus;
     /** 就绪探针检查服务。 */
     private final ReadinessService readiness;
+    /** Agent 升级服务，用于读取 CDN 中的最新 Agent 版本。 */
+    private final AgentUpgradeService agentUpgrade;
     /** 管理端登录认证配置（用于安装信息的密钥保护判断）。 */
     private LegacyConfig.Auth authConfig;
 
-    /** 注入 Agent 认证、拨测状态与就绪检查依赖。 */
+    /** 注入 Agent 认证、拨测状态、就绪检查与 Agent 升级服务依赖。 */
     public SystemController(LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
-                            DialStatusService dialStatus, ReadinessService readiness) {
+                            DialStatusService dialStatus, ReadinessService readiness,
+                            AgentUpgradeService agentUpgrade) {
         this.agentAuth = agentAuth;
         this.agentAuthCheck = agentAuthCheck;
         this.dialStatus = dialStatus;
         this.readiness = readiness;
+        this.agentUpgrade = agentUpgrade;
     }
 
     /** 可选注入管理端登录认证配置（安装信息在未开启登录认证时拒绝下发 Agent 密钥）。 */
@@ -44,7 +49,7 @@ public class SystemController {
         this.authConfig = authConfig;
     }
 
-    /** 返回服务名称、版本与构建时间（当前构建时间留空）。 */
+    /** 返回服务名称、版本、构建时间与 CDN 中最新 Agent 版本（当前构建时间留空）。 */
     @GetMapping("/api/v1/version")
     public Map<String, Object> version() {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -52,6 +57,7 @@ public class SystemController {
         body.put("buildTime", "");
         body.put("version", VERSION);
         body.put("name", "beichen-server");
+        body.put("agent", agentUpgrade == null ? "" : agentUpgrade.latestVersion());
         return body;
     }
 

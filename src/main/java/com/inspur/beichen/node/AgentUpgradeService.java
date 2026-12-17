@@ -5,8 +5,11 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -41,6 +44,46 @@ public class AgentUpgradeService {
     public Path binaryPath(Node node) {
         String arch = node == null || node.arch == null ? "" : node.arch;
         return binDir.resolve("agent").resolve("linux").resolve(arch).resolve("agent");
+    }
+
+    /**
+     * 读取 CDN 中当前 Agent 发布版本（{@code <binDir>/agent/VERSION}）。
+     * Server 与 Agent 独立发版后，不再以 Server 版本代表 Agent 最新版本；
+     * 文件缺失或为空时返回空串，前端据此不显示「有更新」提示。
+     */
+    public String latestVersion() {
+        Path file = binDir.resolve("agent").resolve("VERSION");
+        try {
+            if (!Files.isRegularFile(file)) {
+                return "";
+            }
+            String version = Files.readString(file, StandardCharsets.UTF_8).trim();
+            return version.length() > 64 ? "" : version;
+        } catch (IOException | RuntimeException e) {
+            LOG.warn("读取 Agent 版本标记失败: file={}, err={}", file, e.getMessage());
+            return "";
+        }
+    }
+
+    /** 原子写入 CDN 中的 Agent 版本标记（供升级包应用与发布脚本使用）。 */
+    public static void writeLatestVersion(Path binDir, String version) throws IOException {
+        if (binDir == null || version == null || version.isBlank()) {
+            return;
+        }
+        Path dir = binDir.resolve("agent");
+        Files.createDirectories(dir);
+        Path target = dir.resolve("VERSION");
+        Path tmp = Files.createTempFile(dir, "VERSION.", ".tmp");
+        try {
+            Files.writeString(tmp, version.trim() + "\n", StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     /** 计算节点架构对应的 CDN 二进制 SHA256；缺失时抛出可直接展示给用户的错误。 */

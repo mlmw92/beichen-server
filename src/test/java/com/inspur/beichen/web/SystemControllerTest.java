@@ -3,6 +3,7 @@ package com.inspur.beichen.web;
 import com.inspur.beichen.config.LegacyConfig;
 import com.inspur.beichen.dial.DialStatusService;
 import com.inspur.beichen.ingest.AgentAuth;
+import com.inspur.beichen.node.AgentUpgradeService;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -19,10 +20,21 @@ class SystemControllerTest {
 
     private MockMvc mvc(LegacyConfig.AgentAuth agentAuth, LegacyConfig.Auth auth) {
         AgentAuth checker = new AgentAuth(agentAuth);
+        AgentUpgradeService upgrade = mock(AgentUpgradeService.class);
+        org.mockito.Mockito.when(upgrade.latestVersion()).thenReturn("1.45.1");
         SystemController controller = new SystemController(agentAuth, checker,
-                mock(DialStatusService.class), mock(ReadinessService.class));
+                mock(DialStatusService.class), mock(ReadinessService.class), upgrade);
         controller.setAuthConfig(auth);
         return MockMvcBuilders.standaloneSetup(controller).build();
+    }
+
+    @Test
+    void versionReportsServerAndLatestAgentVersion() throws Exception {
+        mvc(new LegacyConfig.AgentAuth(false, ""), auth(false))
+                .perform(get("/api/v1/version"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.server").value(SystemController.VERSION))
+                .andExpect(jsonPath("$.agent").value("1.45.1"));
     }
 
     private static LegacyConfig.Auth auth(boolean enabled) {

@@ -140,7 +140,7 @@ class ReadinessServiceTest {
         }, () -> {
         }, "victoriametrics", mon, clock::get);
         SystemController controller = new SystemController(
-                new LegacyConfig.AgentAuth(false, ""), null, null, service);
+                new LegacyConfig.AgentAuth(false, ""), null, null, service, null);
 
         ResponseEntity<Map<String, Object>> resp = controller.readyz();
 

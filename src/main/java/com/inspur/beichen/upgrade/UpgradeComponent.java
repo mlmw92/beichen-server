@@ -1,5 +1,6 @@
 package com.inspur.beichen.upgrade;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
@@ -9,6 +10,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * 会被服务端按包内实际文件重新计算并回填，应用前再次校验。</p>
  */
 @JsonInclude(JsonInclude.Include.NON_EMPTY)
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class UpgradeComponent {
 
     /** 组件名：server / web / agent / agent-script，决定应用时的目标位置。 */
@@ -25,6 +27,8 @@ public class UpgradeComponent {
     public String mode;
     /** 文件内容摘要，格式为 "sha256:<64 位十六进制>"；目录组件为空。 */
     public String checksum;
+    /** 组件自身版本（可选）；agent 组件填写时作为 CDN 最新 Agent 版本，缺省回退到升级包版本。 */
+    public String version;
 
     /** 深拷贝，避免接口返回或并发修改时共享可变字段。 */
     public UpgradeComponent copy() {
@@ -36,6 +40,7 @@ public class UpgradeComponent {
         c.action = action;
         c.mode = mode;
         c.checksum = checksum;
+        c.version = version;
         return c;
     }
 }
