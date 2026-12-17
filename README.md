@@ -31,6 +31,8 @@ JAVA_HOME="C:/Program Files/Java/jdk-21" mvn -o spring-boot:run
 
 默认监听 `:18080`。健康检查：`GET /healthz`。
 
+dev-server 上通过常驻 systemd unit `beichen-server.service` 运行（`/opt/beichen/beichen-server.jar`，配置 `/etc/monitor-server/server.yaml`，端口 `8080`）。验收与实机联调记录见 `docs/acceptance/2026-12-13-phase1.md`。
+
 ## 首轮冒烟
 
 服务启动并连接好 MySQL、VictoriaMetrics 后：
@@ -47,4 +49,4 @@ bash scripts/smoke.sh
 
 ## 当前范围
 
-已实现指标上报与查询、主机页、集中日志（VictoriaLogs 写入与检索）、Ops 下行操作（只读动作、`svc.restart` 写动作与 `file.push` 文件分发（上传/引用/领取注入）、危险参数规则、写动作审批门禁与审计）、多用户 RBAC、配置文档加密、审计链、资产发现与语言配置、告警规则/评估/通知/协作处置/分组/抑制/维护窗口/重启后活跃状态恢复、配置巡检与周期调度、服务拨测与对外状态页、安全监测/入侵防御与合规矩阵导出、高风险操作双人复核（审批）、节点 Agent 在线升级（单节点/批量、审批门禁、上报响应下发升级指令）与安装脚本/二进制分发（`/install/agent-install.sh`、`/bin/**` 鉴权与 HMAC 摘要）、Docker 管理面（端点清单、Server 直连 daemon 的只读查询与白名单投影、容器/镜像写操作、审批门禁与审计）、Kubernetes 管理面（`k8s-live.yaml` 直连 apiserver 的工作负载/Pod/事件/对象/日志查询与白名单投影、重启/扩缩容/删除 Pod 写操作、`/api/v1/container/k8s/clusters` 聚合、审批门禁与审计）、巡检报告导出（日/周/月报 HTML 生成与下载、历史列表与删除、按资源范围与权限跳过章节、资产/容器/日志/安全/中间件/主机章节、周期化调度与立即生成）、Server 自身升级（tar.gz 升级包上传与 manifest/版本/路径/摘要校验、应用时备份配置与组件替换/失败回滚、重启与历史记录、归档列表与删除、回退到历史版本、`system:upgrade` 审批门禁；当前按 Go 版目标布局替换二进制并调用 systemd，JAR/JRE 布局适配按 P5 承接）。
+已实现指标上报与查询、主机页、集中日志（VictoriaLogs 写入与检索、日志资产映射 `assets`/`podAssets`）、Ops 下行操作（只读动作、`svc.restart` 写动作与 `file.push` 文件分发（上传/引用/领取注入）、危险参数规则、写动作审批门禁与审计）、多用户 RBAC、配置文档加密、审计链、资产发现与语言配置、告警规则/评估/通知/协作处置/分组/抑制/维护窗口/重启后活跃状态恢复、配置巡检与周期调度、服务拨测与对外状态页（含 `dialtest-`/`dialcert-` 告警对账关闭）、安全监测/入侵防御与合规矩阵导出、高风险操作双人复核（审批）、节点 Agent 在线升级（单节点/批量、审批门禁、上报响应下发升级指令）与安装脚本/二进制分发（`/install/agent-install.sh`、`/bin/**` 鉴权与 HMAC 摘要）、Docker 管理面（端点清单、Server 直连 daemon 的只读查询与白名单投影、容器/镜像写操作、审批门禁与审计）、Kubernetes 管理面（`k8s-live.yaml` 直连 apiserver 的工作负载/Pod/事件/对象/日志查询与白名单投影、重启/扩缩容/删除 Pod 写操作、`/api/v1/container/k8s/clusters` 聚合、审批门禁与审计）、巡检报告导出（日/周/月报 HTML 生成与下载、历史列表与删除、按资源范围与权限跳过章节、资产/容器/日志/安全/中间件/主机章节、周期化调度与立即生成）、Server 自身升级（tar.gz 升级包上传与 manifest/版本/路径/摘要校验、应用时备份配置与组件替换/失败回滚、重启与历史记录、归档列表与删除、回退到历史版本、`system:upgrade` 审批门禁；当前按 Go 版目标布局替换二进制并调用 systemd，JAR/JRE 布局适配按 P5 承接）。
