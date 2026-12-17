@@ -68,7 +68,7 @@ public final class LegacyConfigLoader {
                             intOr(logs.get("queryTimeout"), 30),
                             longOr(logs.get("maxBodyBytes"), 4L << 20),
                             longOr(logs.get("uploadRateBps"), 1L << 20)),
-                    str(root.get("auditKeyFile")),
+                    strOr(root.get("auditKeyFile"), LegacyConfig.DEFAULT_AUDIT_KEY_FILE),
                     str(root.get("webDir")),
                     intOr(root.get("offlineTimeout"), 60),
                     strOr(root.get("agentBinDir"), "./dist"),

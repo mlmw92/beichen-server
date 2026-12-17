@@ -30,6 +30,25 @@ class NodeRegistryTest {
     }
 
     @Test
+    void newNodeWithoutModeDefaultsToEmptyString() {
+        ReportPayload p = payload("h1", "default");
+        p.mode = null;
+        registry.register(p);
+        assertEquals("", registry.get("h1").orElseThrow().mode);
+    }
+
+    @Test
+    void existingModeIsKeptWhenPayloadModeEmptyOrInvalid() {
+        ReportPayload first = payload("h1", "default");
+        first.mode = "collect";
+        registry.register(first);
+        ReportPayload second = payload("h1", "default");
+        second.mode = "unknown";
+        registry.register(second);
+        assertEquals("collect", registry.get("h1").orElseThrow().mode);
+    }
+
+    @Test
     void edgeAndHubAreNotListedAsHostNodes() {
         registry.register(payload("collect-1", "default"));
         ReportPayload edge = payload("edge-1", "default");

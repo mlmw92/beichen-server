@@ -150,6 +150,30 @@ class LegacyConfigLoaderTest {
     }
 
     @Test
+    void loadsAuditKeyFileDefaultAndConfiguredOverride() throws Exception {
+        Path file = tmp.resolve("server.yaml");
+        Files.writeString(file, """
+                tsdb:
+                  addr: "http://127.0.0.1:8428"
+                database:
+                  dsn: "user:pass@tcp(127.0.0.1:3306)/yingzhao"
+                """);
+        LegacyConfig defaults = new LegacyConfigLoader().load(file);
+        assertEquals("/etc/monitor-server/audit.key", defaults.auditKeyFile());
+
+        Path configured = tmp.resolve("configured-audit.yaml");
+        Files.writeString(configured, """
+                tsdb:
+                  addr: "http://127.0.0.1:8428"
+                database:
+                  dsn: "user:pass@tcp(127.0.0.1:3306)/yingzhao"
+                auditKeyFile: "/data/audit.key"
+                """);
+        LegacyConfig cfg = new LegacyConfigLoader().load(configured);
+        assertEquals("/data/audit.key", cfg.auditKeyFile());
+    }
+
+    @Test
     void rejectsMissingDatabaseDsn() throws Exception {
         Path file = tmp.resolve("server.yaml");
         Files.writeString(file, "listen: \":8080\"\ntsdb:\n  addr: http://vm:8428\n");

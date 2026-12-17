@@ -73,6 +73,9 @@ public class NodeRegistry {
             n = new Node();
             n.hostname = p.node;
             n.createdAt = now;
+            // 新节点初始 mode 置空串而非 null，避免状态库 NOT NULL 约束导致首次上报失败；
+            // 旧 Agent 未携带 mode 时与 Go 版一致保留空串。
+            n.mode = "";
             n.group = p.group == null || p.group.isBlank() ? "default" : p.group;
             nodes.put(p.node, n);
             registrationChanged = true;
@@ -89,9 +92,12 @@ public class NodeRegistry {
             n.arch = p.arch;
             registrationChanged = true;
         }
-        if (p.mode != null && !p.mode.isBlank() && !Objects.equals(n.mode, p.mode)) {
-            n.mode = p.mode;
-            registrationChanged = true;
+        // 仅接受已知运行模式，避免异常值污染节点列表的 edge/hub 过滤逻辑。
+        if ("collect".equals(p.mode) || "edge".equals(p.mode) || "hub".equals(p.mode)) {
+            if (!Objects.equals(n.mode, p.mode)) {
+                n.mode = p.mode;
+                registrationChanged = true;
+            }
         }
         if (n.group == null || n.group.isBlank()) {
             n.group = p.group == null || p.group.isBlank() ? "default" : p.group;

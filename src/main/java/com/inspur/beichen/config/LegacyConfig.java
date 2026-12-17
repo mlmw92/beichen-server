@@ -40,6 +40,9 @@ public record LegacyConfig(
 
     public static final String DEFAULT_DATA_DIR = "/var/lib/monitor-server";
 
+    /** 审计链密钥默认路径，与英招 Go 版默认配置一致。 */
+    public static final String DEFAULT_AUDIT_KEY_FILE = "/etc/monitor-server/audit.key";
+
     /** IP 地理库覆盖文件默认路径：{@code <dataDir>/geoip/ip2region_v4.xdb}。 */
     public static String defaultGeoipFile(String dataDir) {
         String base = dataDir == null || dataDir.isBlank() ? DEFAULT_DATA_DIR : dataDir;
