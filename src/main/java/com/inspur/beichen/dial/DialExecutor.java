@@ -73,7 +73,7 @@ public class DialExecutor {
             case DialTask.TYPE_HTTP, DialTask.TYPE_HTTPS -> dialHttp(task);
             case DialTask.TYPE_TCP -> dialTcp(task);
             case DialTask.TYPE_ICMP -> dialIcmp(task);
-            default -> new DialResult(task.id(), false, 0, 0, 0, 0, "");
+            default -> DialResult.down(task.id(), 0, "不支持的探测类型: " + type);
         };
     }
 
@@ -222,7 +222,13 @@ public class DialExecutor {
         return (System.nanoTime() - start) / 1_000_000L;
     }
 
-    /** 构建允许已过期证书、不跟随重定向的 HTTP 客户端。 */
+    /**
+     * 构建允许已过期证书、不跟随重定向的 HTTP 客户端。
+     *
+     * <p>刻意不设置 {@code connectTimeout}：它会对所有任务统一生效，且此前硬编码为 5 秒，
+     * 导致任务配置了 10 秒超时却在 5 秒连接超时后就被判失败。单次探测的总超时（含建连与 TLS 握手）
+     * 统一由 {@link HttpRequest#timeout(Duration)} 按任务自身的 {@code timeout} 控制。</p>
+     */
     private static HttpClient buildHttpClient() {
         try {
             SSLContext context = sslContextAllowingExpiredCerts();
@@ -230,7 +236,6 @@ public class DialExecutor {
             params.setEndpointIdentificationAlgorithm(null);
             return HttpClient.newBuilder()
                     .version(HttpClient.Version.HTTP_1_1)
-                    .connectTimeout(Duration.ofSeconds(5))
                     .sslContext(context)
                     .sslParameters(params)
                     .followRedirects(HttpClient.Redirect.NEVER)

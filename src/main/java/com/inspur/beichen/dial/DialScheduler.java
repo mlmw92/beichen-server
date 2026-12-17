@@ -189,8 +189,8 @@ public class DialScheduler {
                 synchronized (lock) {
                     firedDown.put(task.id(), true);
                 }
-                LOG.info("拨测连续失败达到阈值，触发故障告警 task={} failCount={} threshold={}",
-                        task.name(), fc, threshold);
+                LOG.info("拨测连续失败达到阈值，触发故障告警 task={} failCount={} threshold={} latency={}ms error={}",
+                        task.name(), fc, threshold, result.latency(), result.error());
                 s.emitDialAlert(task, result, false);
             }
             return;

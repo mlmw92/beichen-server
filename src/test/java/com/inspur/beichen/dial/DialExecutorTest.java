@@ -119,6 +119,17 @@ class DialExecutorTest {
     }
 
     @Test
+    void unknownTypeReportsNonEmptyError() {
+        DialExecutor executor = new DialExecutor();
+
+        DialResult r = executor.run(task("udp", "127.0.0.1:53"));
+
+        assertFalse(r.up());
+        assertFalse(r.error().isEmpty(), "未知类型也必须给出失败原因，避免前端显示「未知错误」");
+        assertTrue(r.error().contains("udp"), r.error());
+    }
+
+    @Test
     void tcpReachableAndRefused() throws IOException {
         DialExecutor executor = new DialExecutor();
         try (ServerSocket socket = new ServerSocket(0)) {

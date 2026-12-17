@@ -16,17 +16,19 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
  * 服务拨测接口：任务 CRUD 与最近结果聚合。
  *
  * <p>读写权限分离：查看任务与最近结果用 {@code probe:read}，增删改用 {@code probe:write}。
- * latest 的当前状态/延迟/证书取时序库即时值，24h 可用率与延迟曲线取 range 查询，
- * 异常原因来自调度器记录的内存结果（时序指标里只有数值，状态文本只存内存）。</p>
+ * latest 的当前状态/延迟优先取调度器记录的内存结果（与失败原因同源），
+ * 内存缺失时退回时序库即时值并给兜底原因；24h 可用率与延迟曲线取 range 查询。</p>
  */
 @RestController
 public class DialController {
@@ -149,7 +151,10 @@ public class DialController {
             uptimeByName.put(name, DialResult.round2((double) up / s.points().size() * 100.0));
         }
 
-        Map<String, String> errByTask = new LinkedHashMap<>();
+        // 调度器刚记录的最近结果（内存）比时序库写入更早、且自带失败原因；
+        // 用它统一 up/latency/error 三个字段，避免时序库还是上一轮失败样本、
+        // 内存已是下一轮成功结果时丢掉原因而显示「未知错误」。
+        Map<String, DialResult> lastByName = new LinkedHashMap<>();
         Map<String, DialResult> last = store.lastResults();
         if (!last.isEmpty()) {
             Map<String, String> nameByID = new LinkedHashMap<>();
@@ -157,32 +162,47 @@ public class DialController {
                 nameByID.put(t.id(), t.name());
             }
             for (Map.Entry<String, DialResult> e : last.entrySet()) {
-                DialResult r = e.getValue();
-                if (!r.up() && !r.error().isEmpty()) {
-                    String name = nameByID.get(e.getKey());
-                    if (name != null) {
-                        errByTask.put(name, r.error());
-                    }
+                String name = nameByID.get(e.getKey());
+                if (name != null) {
+                    lastByName.put(name, e.getValue());
                 }
             }
         }
-
         Map<String, Map<String, Object>> results = new LinkedHashMap<>();
+        List<String> rememberedNames = new ArrayList<>();
+        // 只展示当前仍存在的任务：任务删除或改名后，时序库里的旧序列不应继续出现在「最近拨测结果」。
+        Set<String> currentNames = new HashSet<>();
+        for (DialTask t : store.list()) {
+            currentNames.add(t.name());
+        }
         for (Series s : upSeries) {
             String name = label(s, "name");
             if (name.isEmpty() || s.points() == null || s.points().isEmpty()) {
                 continue;
             }
+            if (!currentNames.contains(name)) {
+                continue;
+            }
             Point lastPoint = s.points().get(s.points().size() - 1);
+            boolean up = lastPoint.value() > 0;
+            DialResult remembered = lastByName.get(name);
             Map<String, Object> r = new LinkedHashMap<>();
             r.put("name", name);
             r.put("type", label(s, "type"));
             r.put("target", label(s, "target"));
-            r.put("up", lastPoint.value() > 0);
-            r.put("latency", 0.0);
-            String error = errByTask.get(name);
-            if (error != null && !error.isEmpty()) {
-                r.put("error", error);
+            if (remembered != null) {
+                r.put("up", remembered.up());
+                r.put("latency", DialResult.round2(remembered.latency()));
+                if (!remembered.up()) {
+                    r.put("error", remembered.error().isEmpty() ? "探测失败（原因未记录）" : remembered.error());
+                }
+                rememberedNames.add(name);
+            } else {
+                r.put("up", up);
+                r.put("latency", 0.0);
+                if (!up) {
+                    r.put("error", "探测失败（原因未记录）");
+                }
             }
             if (lastPoint.timestamp() > 0) {
                 r.put("checkedAt", lastPoint.timestamp());
@@ -196,7 +216,7 @@ public class DialController {
                 continue;
             }
             Map<String, Object> r = results.get(name);
-            if (r != null) {
+            if (r != null && !rememberedNames.contains(name)) {
                 Point p = s.points().get(s.points().size() - 1);
                 r.put("latency", DialResult.round2(p.value()));
             }

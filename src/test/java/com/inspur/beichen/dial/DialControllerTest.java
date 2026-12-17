@@ -150,6 +150,68 @@ class DialControllerTest {
     }
 
     @Test
+    void latestPrefersRememberedResultForUpLatencyAndError() {
+        DialTask a = store.create(task("", "站点A", "https", "www.example.com"));
+        // 时序库还是上一轮失败样本（up=0、5s 超时延迟），内存中的最近结果已更新为成功：
+        // 状态/延迟/原因必须同源，不能出现 up=0 却丢掉内存原因的「未知错误」。
+        vm.instant.put("dial_test_up", List.of(
+                series("站点A", "https", "www.example.com", 1_700_000_100_000L, 0)));
+        vm.instant.put("dial_test_latency", List.of(
+                series("站点A", "https", "www.example.com", 1_700_000_100_000L, 5016.79)));
+        store.recordResult(new DialResult(a.id(), true, 150.74, 0, 0, 200, ""));
+
+        Map<String, Object> r = byName(body(controller().latest())).get("站点A");
+
+        assertEquals(Boolean.TRUE, r.get("up"));
+        assertEquals(150.74, r.get("latency"));
+        assertFalse(r.containsKey("error"));
+    }
+
+    @Test
+    void latestDownResultRemembersErrorEvenIfSeriesStale() {
+        DialTask a = store.create(task("", "站点A", "https", "www.example.com"));
+        vm.instant.put("dial_test_up", List.of(
+                series("站点A", "https", "www.example.com", 1_700_000_100_000L, 1)));
+        vm.instant.put("dial_test_latency", List.of(
+                series("站点A", "https", "www.example.com", 1_700_000_100_000L, 150.0)));
+        store.recordResult(new DialResult(a.id(), false, 5016.79, 0, 0, 0, "HTTP connect timed out"));
+
+        Map<String, Object> r = byName(body(controller().latest())).get("站点A");
+
+        assertEquals(Boolean.FALSE, r.get("up"));
+        assertEquals(5016.79, r.get("latency"));
+        assertEquals("HTTP connect timed out", r.get("error"));
+    }
+
+    @Test
+    void latestDownWithoutRememberedCauseGivesReadableFallback() {
+        store.create(task("", "站点A", "https", "www.example.com"));
+        vm.instant.put("dial_test_up", List.of(
+                series("站点A", "https", "www.example.com", 1_700_000_100_000L, 0)));
+        vm.instant.put("dial_test_latency", List.of(
+                series("站点A", "https", "www.example.com", 1_700_000_100_000L, 5016.79)));
+
+        Map<String, Object> r = byName(body(controller().latest())).get("站点A");
+
+        assertEquals(Boolean.FALSE, r.get("up"));
+        assertNotNull(r.get("error"));
+        assertFalse(String.valueOf(r.get("error")).isEmpty());
+    }
+
+    @Test
+    void latestSkipsSeriesOfDeletedTasks() {
+        store.create(task("", "站点A", "http", "127.0.0.1"));
+        vm.instant.put("dial_test_up", List.of(
+                series("站点A", "http", "127.0.0.1", 1_700_000_100_000L, 1),
+                series("已删除任务", "http", "127.0.0.2", 1_700_000_100_000L, 0)));
+
+        Map<String, Map<String, Object>> results = byName(body(controller().latest()));
+
+        assertEquals(1, results.size());
+        assertTrue(results.containsKey("站点A"));
+    }
+
+    @Test
     void latestReturnsEmptyWhenUpInstantQueryFails() {
         vm.failMetric = "dial_test_up";
 
