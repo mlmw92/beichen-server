@@ -1,10 +1,15 @@
 package com.inspur.beichen.log;
 
+import com.inspur.beichen.asset.Asset;
+import com.inspur.beichen.asset.AssetStore;
 import com.inspur.beichen.auth.AuthFilter;
 import com.inspur.beichen.auth.AuthPrincipal;
 import com.inspur.beichen.auth.RequirePermission;
+import com.inspur.beichen.auth.Scope;
 import com.inspur.beichen.node.Node;
 import com.inspur.beichen.node.NodeRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,15 +20,31 @@ import java.util.*;
 @RestController
 public class LogQueryController {
 
+    /** 日志。 */
+    private static final Logger LOG = LoggerFactory.getLogger(LogQueryController.class);
+    /** 单页最多解析的资产组合数（与 Go 版一致，避免一次检索变成全表反查）。 */
+    private static final int MAX_ASSET_PAIRS = 20;
+    /** 内置资产类型标题（与 Go 版 assetTypeTitles 一致；自定义类型退化为 key）。 */
+    private static final Map<String, String> TYPE_TITLES = Map.of(
+            AssetStore.TYPE_HOST, "主机",
+            AssetStore.TYPE_MIDDLEWARE, "中间件实例",
+            AssetStore.TYPE_POD, "容器（Pod）",
+            AssetStore.TYPE_WORKLOAD, "工作负载",
+            AssetStore.TYPE_SERVICE, "K8s 服务",
+            AssetStore.TYPE_MIDDLEWARE_CLUSTER, "中间件集群");
+
     /** 日志后端客户端。 */
     private final VictoriaLogsClient logs;
     /** 节点注册表（权限过滤用）。 */
     private final NodeRegistry nodes;
+    /** 资产台账（日志行 → 资产联动映射用，可为 null）。 */
+    private final AssetStore assets;
 
-    /** 创建 LogQueryController 实例，接收VictoriaLogsClient、NodeRegistry。 */
-    public LogQueryController(VictoriaLogsClient logs, NodeRegistry nodes) {
+    /** 创建 LogQueryController 实例，接收VictoriaLogsClient、NodeRegistry、AssetStore。 */
+    public LogQueryController(VictoriaLogsClient logs, NodeRegistry nodes, AssetStore assets) {
         this.logs = logs;
         this.nodes = nodes;
+        this.assets = assets;
     }
 
     /**
@@ -98,12 +119,138 @@ public class LogQueryController {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
         try {
-            return ResponseEntity.ok(logs.query(query, skip));
+            LogHit.Result result = logs.query(query, skip);
+            attachAssetMaps(result, principal);
+            return ResponseEntity.ok(result);
         } catch (VictoriaLogsClient.BackendUnavailableException e) {
             return ResponseEntity.status(502).body(Map.of("error", e.getMessage()));
         } catch (VictoriaLogsClient.BadRequestException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
+    }
+
+    /**
+     * 为本页日志补充「来源 + 节点 → 资产」与「命名空间 + Pod → 资产」映射。
+     * 资产只是补充信息：任何一步失败都降级为没有映射，不影响日志检索结果本身。
+     */
+    private void attachAssetMaps(LogHit.Result result, AuthPrincipal principal) {
+        if (assets == null || result == null || result.lines == null || result.lines.isEmpty()) {
+            return;
+        }
+        Map<String, List<LogHit.AssetRef>> sourceMap = new LinkedHashMap<>();
+        Set<String> seenSource = new HashSet<>();
+        for (LogHit hit : result.lines) {
+            String source = hit.source == null ? "" : hit.source;
+            String node = hit.node == null ? "" : hit.node;
+            String key = source + "|" + node;
+            if (seenSource.contains(key)) {
+                continue;
+            }
+            if (seenSource.size() >= MAX_ASSET_PAIRS) {
+                break;
+            }
+            seenSource.add(key);
+            try {
+                List<LogHit.AssetRef> refs = assetRefs(principal, assets.assetsByLogSource(source, node));
+                if (!refs.isEmpty()) {
+                    sourceMap.put(key, refs);
+                }
+            } catch (RuntimeException e) {
+                LOG.warn("日志关联资产失败: source={}, node={}", source, node, e);
+            }
+        }
+        if (!sourceMap.isEmpty()) {
+            result.assets = sourceMap;
+        }
+
+        Map<String, List<LogHit.AssetRef>> podMap = new LinkedHashMap<>();
+        Set<String> seenPod = new HashSet<>();
+        for (LogHit hit : result.lines) {
+            LogHit.LogOriginView origin = hit.origin;
+            if (origin == null || (blank(origin.namespace) && blank(origin.pod) && blank(origin.container))) {
+                continue;
+            }
+            String ns = origin.namespace == null ? "" : origin.namespace;
+            String pod = origin.pod == null ? "" : origin.pod;
+            String key = ns + "|" + pod;
+            if (seenPod.contains(key)) {
+                continue;
+            }
+            if (seenPod.size() >= MAX_ASSET_PAIRS) {
+                break;
+            }
+            seenPod.add(key);
+            try {
+                List<LogHit.AssetRef> refs = assetRefs(principal, assets.assetsByPod(hit.node, ns, pod));
+                if (!refs.isEmpty()) {
+                    podMap.put(key, refs);
+                }
+            } catch (RuntimeException e) {
+                LOG.warn("Pod 日志关联资产失败: namespace={}, pod={}", ns, pod, e);
+            }
+        }
+        if (!podMap.isEmpty()) {
+            result.podAssets = podMap;
+        }
+    }
+
+    /** 把资产转为日志页最小引用，并按调用者的节点分组与业务标签范围裁剪。 */
+    private List<LogHit.AssetRef> assetRefs(AuthPrincipal principal, List<Asset> items) {
+        List<LogHit.AssetRef> out = new ArrayList<>();
+        if (items == null) {
+            return out;
+        }
+        for (Asset a : items) {
+            if (!assetVisible(principal, a)) {
+                continue;
+            }
+            LogHit.AssetRef ref = new LogHit.AssetRef();
+            ref.id = a.id;
+            ref.typeKey = a.typeKey;
+            String title = TYPE_TITLES.get(a.typeKey);
+            ref.typeTitle = title == null || title.isEmpty() ? a.typeKey : title;
+            ref.naturalKey = a.naturalKey;
+            ref.name = blank(a.name) ? null : a.name;
+            ref.node = a.node;
+            out.add(ref);
+        }
+        return out;
+    }
+
+    /** 判断资产是否对当前主体可见：节点分组与业务标签两个维度都要通过。 */
+    private boolean assetVisible(AuthPrincipal principal, Asset a) {
+        if (principal == null || principal.isGlobal()) {
+            return true;
+        }
+        if (blank(a.node)) {
+            return false;
+        }
+        Node n = nodes.get(a.node).orElse(null);
+        if (n == null || !principal.canAccessGroup(n.group)) {
+            return false;
+        }
+        if (principal.scope() == null || !principal.scope().limitsAssets()) {
+            return true;
+        }
+        List<Scope.AssetScope> selectors = principal.scope().effectiveAssetSelectors();
+        if (selectors.isEmpty()) {
+            return false;
+        }
+        for (Scope.AssetScope sel : selectors) {
+            String value = a.labels == null ? null : a.labels.get(sel.key);
+            if (value == null && a.attrs != null) {
+                value = a.attrs.get("label." + sel.key);
+            }
+            if (sel.value.equals(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 空安全判断字符串是否为空或纯空白。 */
+    private static boolean blank(String s) {
+        return s == null || s.isBlank();
     }
 
     /** 返回日志后端能力与存储探测信息。 */

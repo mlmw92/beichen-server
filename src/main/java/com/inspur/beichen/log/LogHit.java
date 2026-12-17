@@ -34,6 +34,23 @@ public class LogHit {
         public String container;
     }
 
+    /** 日志行指向的资产（只给跳转与展示所需的最小字段）。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class AssetRef {
+        /** 资产 ID。 */
+        public long id;
+        /** 资产类型 key。 */
+        public String typeKey;
+        /** 资产类型标题。 */
+        public String typeTitle;
+        /** 自然键。 */
+        public String naturalKey;
+        /** 显示名（为空时不输出）。 */
+        public String name;
+        /** 归属节点。 */
+        public String node;
+    }
+
     /** 日志检索结果分页信息。 */
     public static class Result {
         /** 当前页命中日志。 */
@@ -48,6 +65,12 @@ public class LogHit {
         public long scannedLines;
         /** 涉及文件数（本地后端才有）。 */
         public int files;
+        /** 「来源 + 节点 → 资产」映射，键为 {@code <source>|<node>}。 */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Map<String, List<AssetRef>> assets;
+        /** 容器日志资产映射，键为 {@code <namespace>|<pod>}。 */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Map<String, List<AssetRef>> podAssets;
     }
 
     /** 日志写入回执。 */

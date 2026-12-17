@@ -696,6 +696,90 @@ public class AssetStore {
         return out;
     }
 
+    /**
+     * 按日志来源与归属节点反查资产（供日志 → 资产联动）。
+     *
+     * <p>只认人工声明的 {@code logSource} 属性：采集侧不会上报它，出现采集值只可能是脏数据；
+     * 节点参与匹配，避免同一来源名在多台机器上被混成一条。node 为空时只按来源名返回全部候选。</p>
+     *
+     * @param source 日志来源 id（Agent 的 logSources[].id）
+     * @param node   归属节点，空串表示不限定节点
+     * @return 匹配的资产列表（按 ID 升序）
+     */
+    public List<Asset> assetsByLogSource(String source, String node) {
+        String src = source == null ? "" : source.trim();
+        if (src.isEmpty()) {
+            return List.of();
+        }
+        String nd = node == null ? "" : node.trim();
+        List<Long> ids;
+        if (nd.isEmpty()) {
+            ids = jdbc.queryForList("""
+                    SELECT DISTINCT a.id FROM assets a
+                    JOIN asset_attrs t ON t.asset_id=a.id
+                    WHERE t.`key`='logSource' AND t.source='manual' AND t.`value`=?
+                    ORDER BY a.id
+                    """, Long.class, src);
+        } else {
+            ids = jdbc.queryForList("""
+                    SELECT DISTINCT a.id FROM assets a
+                    JOIN asset_attrs t ON t.asset_id=a.id
+                    WHERE t.`key`='logSource' AND t.source='manual' AND t.`value`=? AND a.node=?
+                    ORDER BY a.id
+                    """, Long.class, src, nd);
+        }
+        return loadAssets(ids);
+    }
+
+    /**
+     * 按节点 + 命名空间 + Pod 名反查容器资产（供容器日志 → 资产联动）。
+     *
+     * <p>只用（节点、命名空间、名字）而不是自然键：Pod 自然键含集群，而容器日志路径里没有集群标识。
+     * 类型必须为 {@code pod}，节点为空表示不限定节点；命名空间或名字为空直接返回空。</p>
+     *
+     * @param node      归属节点，空串表示不限定节点
+     * @param namespace Pod 命名空间
+     * @param name      Pod 名
+     * @return 匹配的容器资产列表（按 ID 升序）
+     */
+    public List<Asset> assetsByPod(String node, String namespace, String name) {
+        String ns = namespace == null ? "" : namespace.trim();
+        String pod = name == null ? "" : name.trim();
+        if (ns.isEmpty() || pod.isEmpty()) {
+            return List.of();
+        }
+        String nd = node == null ? "" : node.trim();
+        List<Long> ids;
+        if (nd.isEmpty()) {
+            ids = jdbc.queryForList("""
+                    SELECT DISTINCT a.id FROM assets a
+                    JOIN asset_attrs t ON t.asset_id=a.id
+                    WHERE a.type_key=? AND t.`key`='namespace' AND t.`value`=? AND a.name=?
+                    ORDER BY a.id
+                    """, Long.class, TYPE_POD, ns, pod);
+        } else {
+            ids = jdbc.queryForList("""
+                    SELECT DISTINCT a.id FROM assets a
+                    JOIN asset_attrs t ON t.asset_id=a.id
+                    WHERE a.type_key=? AND t.`key`='namespace' AND t.`value`=? AND a.name=? AND a.node=?
+                    ORDER BY a.id
+                    """, Long.class, TYPE_POD, ns, pod, nd);
+        }
+        return loadAssets(ids);
+    }
+
+    /** 按 ID 列表顺序加载完整资产，跳过已不存在的记录。 */
+    private List<Asset> loadAssets(List<Long> ids) {
+        List<Asset> out = new ArrayList<>();
+        for (Long id : ids) {
+            Asset a = get(id);
+            if (a != null) {
+                out.add(a);
+            }
+        }
+        return out;
+    }
+
     /** 资产近期变更，按时间倒序（含记录 ID 与操作关联 ID）。 */
     public List<Map<String, Object>> history(long assetId, int limit) {
         int n = limit <= 0 ? 200 : Math.min(limit, 1000);

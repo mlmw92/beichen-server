@@ -32,8 +32,9 @@ public class DialAlertBridge implements DialAlertSink {
      *
      * @param severity   当前预警级别
      * @param lastNotify 上次发出预警通知的时间戳
+     * @param template   最近一次发出的告警事件，对账关闭时作为恢复事件的模板
      */
-    private record CertState(String severity, long lastNotify) {
+    private record CertState(String severity, long lastNotify, AlertEvent template) {
     }
 
     /** 告警评估器，用于提交外部事件走统一告警流程。 */
@@ -101,7 +102,7 @@ public class DialAlertBridge implements DialAlertSink {
                 } else if (ev.ruleId().startsWith("dialcert-")) {
                     String taskId = ev.ruleId().substring("dialcert-".length());
                     if (!taskId.isEmpty()) {
-                        certActive.put("cert:" + taskId, new CertState(ev.severity(), now));
+                        certActive.put("cert:" + taskId, new CertState(ev.severity(), now, ev));
                     }
                 }
             }
@@ -202,17 +203,17 @@ public class DialAlertBridge implements DialAlertSink {
                     event = certEvent(task, result, false, st.severity, warnDays, now);
                 }
             } else if (st == null) {
-                certActive.put(key, new CertState(severity, now));
                 event = certEvent(task, result, true, severity,
                         daysToThreshold(days, warnDays, critDays), now);
+                certActive.put(key, new CertState(severity, now, event));
             } else if (sevMoreSevere(severity, st.severity)) {
-                certActive.put(key, new CertState(severity, now));
                 event = certEvent(task, result, true, severity,
                         daysToThreshold(days, warnDays, critDays), now);
+                certActive.put(key, new CertState(severity, now, event));
             } else if (now - st.lastNotify >= DAY_MS) {
-                certActive.put(key, new CertState(severity, now));
                 event = certEvent(task, result, true, severity,
                         daysToThreshold(days, warnDays, critDays), now);
+                certActive.put(key, new CertState(severity, now, event));
             }
         }
         if (event != null) {
@@ -250,6 +251,26 @@ public class DialAlertBridge implements DialAlertSink {
                     continue;
                 }
                 it.remove();
+                resolved.add(ev.toBuilder()
+                        .state(AlertEvent.STATE_RESOLVED)
+                        .startsAt(0)
+                        .endsAt(now)
+                        .message(RECONCILE_MESSAGE)
+                        .build());
+            }
+            // 证书预警同样随任务删除、停用或目标变更关闭，避免留下永不恢复的 dialcert- 告警。
+            Iterator<Map.Entry<String, CertState>> certIt = certActive.entrySet().iterator();
+            while (certIt.hasNext()) {
+                Map.Entry<String, CertState> entry = certIt.next();
+                AlertEvent ev = entry.getValue().template();
+                String ruleId = ev.ruleId() == null ? "" : ev.ruleId();
+                String taskId = ruleId.startsWith("dialcert-")
+                        ? ruleId.substring("dialcert-".length()) : "";
+                DialTask task = active.get(taskId);
+                if (task != null && task.target().equals(ev.node())) {
+                    continue;
+                }
+                certIt.remove();
                 resolved.add(ev.toBuilder()
                         .state(AlertEvent.STATE_RESOLVED)
                         .startsAt(0)

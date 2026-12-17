@@ -236,6 +236,53 @@ class DialAlertBridgeTest {
     }
 
     @Test
+    void reconcileTasksResolvesDeletedDisabledAndTargetChangedCertAlerts() {
+        long notAfter = Instant.parse("2026-01-15T00:00:00Z").toEpochMilli();
+        DialTask keep = task("dt-3", "https", "warning", List.of("email"));
+        DialTask gone = task("dt-4", "https", "warning", List.of("email"));
+        DialTask moved = task("dt-5", "https", "warning", List.of("email"));
+        bridge.emitCertAlert(keep, new DialResult("dt-3", true, 1, 5.0, notAfter, 200, ""));
+        bridge.emitCertAlert(gone, new DialResult("dt-4", true, 1, 5.0, notAfter, 200, ""));
+        bridge.emitCertAlert(moved, new DialResult("dt-5", true, 1, 5.0, notAfter, 200, ""));
+        clock.addAndGet(1_000);
+
+        bridge.reconcileTasks(List.of(
+                keep,
+                new DialTask("dt-5", "官网", "https", "changed.example",
+                        60, 10, 3, true, false, "warning", List.of("email"), 0, 0)));
+
+        assertEquals(5, added.size(), "删除与目标变更的证书告警都应被关闭");
+        for (int i = 3; i < 5; i++) {
+            AlertEvent e = added.get(i);
+            assertEquals("resolved", e.state());
+            assertEquals(0, e.startsAt());
+            assertEquals(clock.get(), e.endsAt());
+            assertEquals("拨测任务已删除、停用或目标已变更，告警状态已关闭", e.message());
+            assertTrue(e.ruleId().startsWith("dialcert-"), e.ruleId());
+        }
+        assertEquals(Set.of("dt-4", "dt-5"), Set.copyOf(List.of(
+                added.get(3).ruleId().substring("dialcert-".length()),
+                added.get(4).ruleId().substring("dialcert-".length()))));
+    }
+
+    @Test
+    void reconcileTasksResolvesRestoredCertAlertOfDeletedTask() {
+        long now = clock.get();
+        active.add(AlertEvent.builder().ruleId("dialcert-dt-9").ruleName("证书过期 - 官网")
+                .node("example.com").metric("dial_test_cert_expiry").operator("<=")
+                .threshold(30).severity("warning").state(AlertEvent.STATE_FIRING)
+                .value(5).startsAt(now - 60_000).message("SSL 证书即将过期").build());
+        DialAlertBridge restarted = new DialAlertBridge(evaluator, clock::get, store);
+
+        restarted.reconcileTasks(List.of());
+
+        assertEquals(1, added.size());
+        assertEquals("dialcert-dt-9", added.get(0).ruleId());
+        assertEquals("resolved", added.get(0).state());
+        assertEquals("拨测任务已删除、停用或目标已变更，告警状态已关闭", added.get(0).message());
+    }
+
+    @Test
     void reconcileSuccessResolvesStaleFiringIdempotently() {
         DialTask task = task("dt-5", "http", "warning", List.of());
         bridge.emitDialAlert(task, DialResult.down("dt-5", 1, "refused"), false);
