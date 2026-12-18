@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -82,6 +83,47 @@ class AiContextBuilderTest {
         assertTrue(text.contains("拨测任务 1 个"), text);
         assertTrue(text.contains("北疆工惠"), text);
         assertTrue(text.contains("连接超时"), text);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void statsReturnsStructuredCountsForCharts() {
+        Map<String, Object> s = builder.stats(AuthPrincipal.superAdmin("admin"));
+        Map<String, Object> hosts = (Map<String, Object>) s.get("hosts");
+        assertEquals(3, hosts.get("total"));
+        assertEquals(2, hosts.get("online"));
+        assertEquals(1, hosts.get("offline"));
+        assertEquals(List.of("h2"), hosts.get("offlineHosts"));
+
+        Map<String, Object> alerts = (Map<String, Object>) s.get("alerts");
+        assertEquals(2, alerts.get("total"));
+        assertEquals(1, alerts.get("critical"));
+        assertEquals(1, alerts.get("warning"));
+        assertEquals(0, alerts.get("info"));
+        List<Map<String, Object>> top = (List<Map<String, Object>>) alerts.get("top");
+        assertEquals(2, top.size());
+        assertEquals("MySQL 服务离线", top.get(0).get("ruleName"));
+        assertEquals("h1", top.get(0).get("node"));
+
+        Map<String, Object> dial = (Map<String, Object>) s.get("dial");
+        assertEquals(1, dial.get("total"));
+        assertEquals(1, dial.get("down"));
+        assertEquals(List.of("北疆工惠"), dial.get("downNames"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void statsRespectsPrincipalScope() {
+        AuthPrincipal restricted = new AuthPrincipal("u1", "u1", List.of("viewer"), List.of("nodes:read"),
+                Scope.restricted(List.of("prod")), 0);
+        Map<String, Object> s = builder.stats(restricted);
+        Map<String, Object> hosts = (Map<String, Object>) s.get("hosts");
+        assertEquals(2, hosts.get("total"));
+        assertEquals(1, hosts.get("online"));
+        assertEquals(1, hosts.get("offline"));
+        Map<String, Object> alerts = (Map<String, Object>) s.get("alerts");
+        assertEquals(1, alerts.get("total"));
+        assertEquals(1, alerts.get("critical"));
     }
 
     @Test

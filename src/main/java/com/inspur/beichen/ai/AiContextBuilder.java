@@ -14,6 +14,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -29,6 +30,10 @@ public class AiContextBuilder {
     private static final int MAX_ALERTS = 8;
     /** 最多列出的拨测异常数。 */
     private static final int MAX_DIAL_FAILURES = 8;
+    /** 图表/建议卡片中最多展示的离线主机或异常拨测名称数。 */
+    private static final int MAX_STATS_NAMES = 5;
+    /** 结构化统计中最多返回的告警明细条数。 */
+    private static final int MAX_STATS_ALERTS = 3;
     /** 时间展示格式。 */
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
             .withZone(ZoneId.systemDefault());
@@ -57,14 +62,90 @@ public class AiContextBuilder {
         return sb.toString();
     }
 
-    /** 追加节点在线概况与离线主机列表（按资源范围过滤）。 */
-    private void appendNodes(StringBuilder sb, AuthPrincipal principal) {
-        List<Node> list = new ArrayList<>();
-        for (Node n : nodes.listHostNodes()) {
-            if (visibleNode(principal, n)) {
-                list.add(n);
+    /**
+     * 构建供前端图表展示的结构化态势统计，口径与 {@link #build(AuthPrincipal)} 文本摘要一致。
+     *
+     * @param principal 当前登录身份，用于裁剪主机与告警范围
+     * @return 包含 hosts / alerts / dial 三组计数的有序 Map
+     */
+    public Map<String, Object> stats(AuthPrincipal principal) {
+        List<Node> hostList = visibleHosts(principal);
+        int online = 0;
+        List<String> offlineHosts = new ArrayList<>();
+        for (Node n : hostList) {
+            if ("online".equals(n.status)) {
+                online++;
+            } else if (offlineHosts.size() < MAX_STATS_NAMES) {
+                offlineHosts.add(n.hostname);
             }
         }
+        Map<String, Object> hosts = new LinkedHashMap<>();
+        hosts.put("total", hostList.size());
+        hosts.put("online", online);
+        hosts.put("offline", hostList.size() - online);
+        hosts.put("offlineHosts", offlineHosts);
+
+        List<AlertEvent> active = visibleActiveAlerts(principal);
+        int critical = 0;
+        int warning = 0;
+        int info = 0;
+        for (AlertEvent e : active) {
+            String sev = e.severity() == null ? "" : e.severity().toLowerCase();
+            switch (sev) {
+                case "critical" -> critical++;
+                case "warning" -> warning++;
+                default -> info++;
+            }
+        }
+        // 与文本摘要保持同一排序：critical 优先、同级别按开始时间倒序。
+        active.sort(Comparator.comparingInt((AlertEvent e) -> severityRank(e.severity()))
+                .thenComparing(Comparator.comparingLong(AlertEvent::startsAt).reversed()));
+        List<Map<String, Object>> topAlerts = new ArrayList<>();
+        for (AlertEvent e : active.subList(0, Math.min(active.size(), MAX_STATS_ALERTS))) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("severity", e.severity());
+            item.put("ruleName", e.ruleName());
+            item.put("node", e.node());
+            if (e.instance() != null && !e.instance().isBlank()) {
+                item.put("instance", e.instance());
+            }
+            topAlerts.add(item);
+        }
+        Map<String, Object> alertsMap = new LinkedHashMap<>();
+        alertsMap.put("total", active.size());
+        alertsMap.put("critical", critical);
+        alertsMap.put("warning", warning);
+        alertsMap.put("info", info);
+        alertsMap.put("top", topAlerts);
+
+        List<DialTask> tasks = enabledDialTasks();
+        Map<String, DialResult> last = dialTasks == null ? Map.of() : dialTasks.lastResults();
+        int dialDown = 0;
+        List<String> downNames = new ArrayList<>();
+        for (DialTask t : tasks) {
+            DialResult r = last.get(t.id());
+            if (r != null && !r.up()) {
+                dialDown++;
+                if (downNames.size() < MAX_STATS_NAMES) {
+                    downNames.add(t.name());
+                }
+            }
+        }
+        Map<String, Object> dialMap = new LinkedHashMap<>();
+        dialMap.put("total", tasks.size());
+        dialMap.put("down", dialDown);
+        dialMap.put("downNames", downNames);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("hosts", hosts);
+        out.put("alerts", alertsMap);
+        out.put("dial", dialMap);
+        return out;
+    }
+
+    /** 追加节点在线概况与离线主机列表（按资源范围过滤）。 */
+    private void appendNodes(StringBuilder sb, AuthPrincipal principal) {
+        List<Node> list = visibleHosts(principal);
         int online = 0;
         List<String> offline = new ArrayList<>();
         for (Node n : list) {
@@ -87,14 +168,7 @@ public class AiContextBuilder {
 
     /** 追加活跃告警概况与按级别排序的前若干条明细。 */
     private void appendAlerts(StringBuilder sb, AuthPrincipal principal) {
-        List<AlertEvent> active = new ArrayList<>();
-        List<AlertEvent> all = alerts == null ? List.of() : alerts.active();
-        for (AlertEvent e : all) {
-            if (e == null || !visibleAlert(principal, e.node())) {
-                continue;
-            }
-            active.add(e);
-        }
+        List<AlertEvent> active = visibleActiveAlerts(principal);
         int critical = 0;
         int warning = 0;
         int info = 0;
@@ -131,12 +205,7 @@ public class AiContextBuilder {
         if (dialTasks == null) {
             return;
         }
-        List<DialTask> tasks = new ArrayList<>();
-        for (DialTask t : dialTasks.list()) {
-            if (t != null && t.enabled()) {
-                tasks.add(t);
-            }
-        }
+        List<DialTask> tasks = enabledDialTasks();
         Map<String, DialResult> last = dialTasks.lastResults();
         List<String> down = new ArrayList<>();
         for (DialTask t : tasks) {
@@ -155,6 +224,44 @@ public class AiContextBuilder {
                 sb.append("（其余 ").append(down.size() - MAX_DIAL_FAILURES).append(" 个异常任务未列出）\n");
             }
         }
+    }
+
+    /** 当前调用者可见的主机节点列表。 */
+    private List<Node> visibleHosts(AuthPrincipal principal) {
+        List<Node> list = new ArrayList<>();
+        for (Node n : nodes.listHostNodes()) {
+            if (visibleNode(principal, n)) {
+                list.add(n);
+            }
+        }
+        return list;
+    }
+
+    /** 当前调用者可见的活跃告警列表（按节点归属过滤）。 */
+    private List<AlertEvent> visibleActiveAlerts(AuthPrincipal principal) {
+        List<AlertEvent> active = new ArrayList<>();
+        List<AlertEvent> all = alerts == null ? List.of() : alerts.active();
+        for (AlertEvent e : all) {
+            if (e == null || !visibleAlert(principal, e.node())) {
+                continue;
+            }
+            active.add(e);
+        }
+        return active;
+    }
+
+    /** 已启用的拨测任务列表。 */
+    private List<DialTask> enabledDialTasks() {
+        if (dialTasks == null) {
+            return List.of();
+        }
+        List<DialTask> tasks = new ArrayList<>();
+        for (DialTask t : dialTasks.list()) {
+            if (t != null && t.enabled()) {
+                tasks.add(t);
+            }
+        }
+        return tasks;
     }
 
     /** 判断节点是否在调用者可见范围内。 */

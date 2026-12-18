@@ -89,6 +89,10 @@ public class AiService {
         out.put("enabled", true);
         out.put("ready", true);
         out.put("summary", result.content());
+        // 结构化态势统计，供前端在分析气泡中渲染主机/告警/拨测图表。
+        if (context != null) {
+            out.put("stats", context.stats(principal));
+        }
         out.put("model", result.model());
         out.put("totalTokens", result.totalTokens());
         out.put("generatedAt", System.currentTimeMillis());

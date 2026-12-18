@@ -46,6 +46,10 @@ class AiServiceTest {
         client = new FakeClient();
         context = mock(AiContextBuilder.class);
         when(context.build(org.mockito.ArgumentMatchers.any())).thenReturn("主机共 1 台，在线 1，离线 0");
+        when(context.stats(org.mockito.ArgumentMatchers.any())).thenReturn(Map.of(
+                "hosts", Map.of("total", 1, "online", 1, "offline", 0),
+                "alerts", Map.of("total", 0, "critical", 0, "warning", 0, "info", 0),
+                "dial", Map.of("total", 0, "down", 0)));
         service = new AiService(store, client, context);
         controller = new AiController(service);
     }
@@ -110,6 +114,12 @@ class AiServiceTest {
         assertEquals("分析结论", res.get("summary"));
         assertEquals("fake-model", res.get("model"));
         assertEquals(42, res.get("totalTokens"));
+        assertNotNull(res.get("stats"), "分析结果应附带供图表展示的结构化统计");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> stats = (Map<String, Object>) res.get("stats");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> hosts = (Map<String, Object>) stats.get("hosts");
+        assertEquals(1, hosts.get("total"));
         assertTrue(client.lastPrompts.get(0).contains("主机共 1 台"), "系统提示词应包含实时上下文");
     }
 
