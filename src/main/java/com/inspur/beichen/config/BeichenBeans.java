@@ -49,6 +49,10 @@ import com.inspur.beichen.asset.AssetStore;
 import com.inspur.beichen.dashboard.DashboardStore;
 import com.inspur.beichen.screen.ScreenConfigStore;
 import com.inspur.beichen.ui.UiSettingsStore;
+import com.inspur.beichen.ai.AiClient;
+import com.inspur.beichen.ai.AiContextBuilder;
+import com.inspur.beichen.ai.AiService;
+import com.inspur.beichen.ai.AiSettingsStore;
 import com.inspur.beichen.inspect.InspectStore;
 import com.inspur.beichen.report.ReportController;
 import com.inspur.beichen.report.ReportGenerator;
@@ -479,6 +483,30 @@ public class BeichenBeans {
     @Bean
     public ScreenConfigStore screenConfigStore(ConfigDocumentStore documents) {
         return new ScreenConfigStore(documents);
+    }
+
+    /** AI 助手配置存储（命名空间 ai，使用主密钥加密保存，与 Go 版共用）。 */
+    @Bean
+    public AiSettingsStore aiSettingsStore(ConfigDocumentStore documents, KeyMaterial keys) {
+        return new AiSettingsStore(documents, keys.masterKey());
+    }
+
+    /** OpenAI 兼容模型客户端。 */
+    @Bean
+    public AiClient aiClient() {
+        return new AiClient();
+    }
+
+    /** AI 上下文摘要构建器：汇总可见节点、活跃告警与拨测异常。 */
+    @Bean
+    public AiContextBuilder aiContextBuilder(NodeRegistry nodes, AlertEventStore events, DialTaskStore dialTasks) {
+        return new AiContextBuilder(nodes, events, dialTasks);
+    }
+
+    /** AI 助手服务：态势分析与运维问答。 */
+    @Bean
+    public AiService aiService(AiSettingsStore store, AiClient client, AiContextBuilder context) {
+        return new AiService(store, client, context);
     }
 
     /** VictoriaLogs 日志客户端（写入与查询）。 */
