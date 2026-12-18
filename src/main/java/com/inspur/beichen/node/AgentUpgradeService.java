@@ -21,7 +21,7 @@ import java.util.HexFormat;
 public class AgentUpgradeService {
 
     /** 默认服务版本号，同时作为下发给 Agent 的目标版本。 */
-    public static final String VERSION = "0.1.0-SNAPSHOT";
+    public static final String VERSION = "1.0.0";
     /** 日志记录器。 */
     private static final Logger LOG = LoggerFactory.getLogger(AgentUpgradeService.class);
 

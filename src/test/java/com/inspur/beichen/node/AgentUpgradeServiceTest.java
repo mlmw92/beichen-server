@@ -20,13 +20,13 @@ class AgentUpgradeServiceTest {
         Path versionFile = tmp.resolve("agent").resolve("VERSION");
         Files.createDirectories(versionFile.getParent());
         Files.writeString(versionFile, " 1.45.1 \n", StandardCharsets.UTF_8);
-        AgentUpgradeService svc = new AgentUpgradeService(null, tmp, "0.1.0-SNAPSHOT");
+        AgentUpgradeService svc = new AgentUpgradeService(null, tmp, "1.0.0");
         assertEquals("1.45.1", svc.latestVersion());
     }
 
     @Test
     void latestVersionReturnsEmptyWhenFileMissingOrBlank() throws Exception {
-        AgentUpgradeService svc = new AgentUpgradeService(null, tmp, "0.1.0-SNAPSHOT");
+        AgentUpgradeService svc = new AgentUpgradeService(null, tmp, "1.0.0");
         assertEquals("", svc.latestVersion());
         Path versionFile = tmp.resolve("agent").resolve("VERSION");
         Files.createDirectories(versionFile.getParent());

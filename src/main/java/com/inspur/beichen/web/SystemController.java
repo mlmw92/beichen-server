@@ -17,7 +17,7 @@ import java.util.Map;
 public class SystemController {
 
     /** 当前服务版本号。 */
-    public static final String VERSION = "0.1.0-SNAPSHOT";
+    public static final String VERSION = "1.0.0";
 
     /** Agent 认证配置（安装命令拼接与密钥下发）。 */
     private final LegacyConfig.AgentAuth agentAuth;

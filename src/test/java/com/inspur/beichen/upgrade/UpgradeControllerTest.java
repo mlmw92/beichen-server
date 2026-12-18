@@ -245,8 +245,8 @@ class UpgradeControllerTest {
         assertEquals(1, list.size());
         ApprovalRequest req = list.get(0);
         assertEquals(ApprovalConfig.ENTRY_SYSTEM_UPGRADE, req.kind);
-        assertEquals("应用系统升级（当前 0.1.0-SNAPSHOT）", req.title);
-        assertEquals("0.1.0-SNAPSHOT", req.extra.get("current"));
+        assertEquals("应用系统升级（当前 1.0.0）", req.title);
+        assertEquals("1.0.0", req.extra.get("current"));
         assertEquals("1.1.0", req.extra.get("archive"));
         assertEquals("true", req.extra.get("apply"));
         assertEquals("ops1", req.requester);
@@ -304,7 +304,7 @@ class UpgradeControllerTest {
         assertEquals("回退系统到 1.1.0", req.title);
         assertEquals("1.1.0", req.extra.get("version"));
         assertEquals("true", req.extra.get("rollback"));
-        assertEquals("0.1.0-SNAPSHOT", req.extra.get("current"));
+        assertEquals("1.0.0", req.extra.get("current"));
     }
 
     @Test

@@ -20,7 +20,8 @@ public class HealthController {
     public Map<String, Object> healthz() {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("status", "ok");
-        body.put("version", "0.1.0-SNAPSHOT");
+        // 版本号统一取 SystemController.VERSION，避免两处常量漂移
+        body.put("version", SystemController.VERSION);
         body.put("uptimeSeconds", Duration.between(startedAt, Instant.now()).toSeconds());
         return body;
     }

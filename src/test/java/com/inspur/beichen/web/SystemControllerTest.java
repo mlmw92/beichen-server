@@ -33,7 +33,8 @@ class SystemControllerTest {
         mvc(new LegacyConfig.AgentAuth(false, ""), auth(false))
                 .perform(get("/api/v1/version"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.server").value(SystemController.VERSION))
+                .andExpect(jsonPath("$.server").value("1.0.0"))
+                .andExpect(jsonPath("$.version").value("1.0.0"))
                 .andExpect(jsonPath("$.agent").value("1.45.1"));
     }
 
