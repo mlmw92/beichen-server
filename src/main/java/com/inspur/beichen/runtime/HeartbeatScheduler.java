@@ -1,6 +1,6 @@
 package com.inspur.beichen.runtime;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.node.NodeRegistry;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,9 +24,9 @@ public class HeartbeatScheduler {
         this(nodes, 60_000L);
     }
 
-    /** 从 LegacyConfig.offlineTimeout（秒，非法值回退 60 秒）派生离线阈值。 */
+    /** 从 ServerConfig.offlineTimeout（秒，非法值回退 60 秒）派生离线阈值。 */
     @Autowired
-    public HeartbeatScheduler(NodeRegistry nodes, LegacyConfig cfg) {
+    public HeartbeatScheduler(NodeRegistry nodes, ServerConfig cfg) {
         this(nodes, (cfg.offlineTimeout() > 0 ? cfg.offlineTimeout() : 60) * 1000L);
     }
 

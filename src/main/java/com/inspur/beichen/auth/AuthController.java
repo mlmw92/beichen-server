@@ -60,7 +60,7 @@ public class AuthController {
         auth.touchLogin(principal.get().username(), request.getRemoteAddr());
         record(request, principal.get().username(), true, 200, "登录成功");
         String token = auth.issueToken(principal.get());
-        ResponseCookie cookie = ResponseCookie.from("yingzhao_token", token)
+        ResponseCookie cookie = ResponseCookie.from("beichen_token", token)
                 .httpOnly(true).path("/").maxAge(Duration.ofHours(24)).build();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("token", token);
@@ -72,7 +72,7 @@ public class AuthController {
     /** 登出：通过过期 Cookie 清除浏览器端令牌（无状态令牌无需服务端存储）。 */
     @PostMapping("/api/v1/logout")
     public ResponseEntity<Map<String, String>> logout() {
-        ResponseCookie cookie = ResponseCookie.from("yingzhao_token", "").path("/").maxAge(0).build();
+        ResponseCookie cookie = ResponseCookie.from("beichen_token", "").path("/").maxAge(0).build();
         return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE, cookie.toString()).body(Map.of("ok", "true"));
     }
 

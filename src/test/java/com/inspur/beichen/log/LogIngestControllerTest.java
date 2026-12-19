@@ -1,6 +1,6 @@
 package com.inspur.beichen.log;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.ingest.AgentAuth;
 import com.inspur.beichen.ingest.ReportPayload;
 import com.inspur.beichen.node.NodeRegistry;
@@ -47,10 +47,10 @@ class LogIngestControllerTest {
             public void flushHeartbeats(List<Heartbeat> states) {
             }
         });
-        LegacyConfig.LogVictoriaLogs logCfg = new LegacyConfig.LogVictoriaLogs("", 10, 30, 200, 1000);
-        LegacyConfig cfg = new LegacyConfig(":0", tsdb(), database(),
-                new LegacyConfig.Auth(false, "", "", ""),
-                new LegacyConfig.AgentAuth(false, ""), logCfg, "", "", 60);
+        ServerConfig.LogVictoriaLogs logCfg = new ServerConfig.LogVictoriaLogs("", 10, 30, 200, 1000);
+        ServerConfig cfg = new ServerConfig(tsdb(), database(),
+                new ServerConfig.Auth(false, "", "", ""),
+                new ServerConfig.AgentAuth(false, ""), logCfg, "", "", 60);
         controller = new LogIngestController(new AgentAuth(cfg.agentAuth()), logs, nodes, limiter, cfg);
     }
 
@@ -149,12 +149,12 @@ class LogIngestControllerTest {
         return req;
     }
 
-    private static LegacyConfig.Tsdb tsdb() {
-        return new LegacyConfig.Tsdb("victoriametrics", "http://127.0.0.1:8428", "http://127.0.0.1:8428",
+    private static ServerConfig.Tsdb tsdb() {
+        return new ServerConfig.Tsdb("victoriametrics", "http://127.0.0.1:8428", "http://127.0.0.1:8428",
                 "/api/v1/write", "/api/v1/query", "/api/v1/query_range", 10, 30);
     }
 
-    private static LegacyConfig.Database database() {
-        return new LegacyConfig.Database("mysql", "jdbc:h2:mem:x", 2, 1, 1800, "");
+    private static ServerConfig.Database database() {
+        return new ServerConfig.Database("mysql", "jdbc:h2:mem:x", 2, 1, 1800, "");
     }
 }

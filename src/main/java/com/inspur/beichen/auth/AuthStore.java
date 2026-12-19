@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.configdoc.KeyMaterial;
@@ -34,14 +34,14 @@ public class AuthStore {
     /** 配置文档持久化器（使用主密钥加密）。 */
     private final ConfigDocumentPersister persister;
     /** 用于初始化首个管理员的认证配置。 */
-    private final LegacyConfig.Auth seed;
+    private final ServerConfig.Auth seed;
     /** 当前内存中的用户与角色文档。 */
     private UsersDocument doc = new UsersDocument();
     /** 角色名到角色对象的映射（含内置角色）。 */
     private final Map<String, Role> roles = new LinkedHashMap<>();
 
     /** 加载用户配置文档；不存在或用户列表为空时创建种子管理员。 */
-    public AuthStore(ConfigDocumentStore documents, KeyMaterial keys, LegacyConfig cfg) {
+    public AuthStore(ConfigDocumentStore documents, KeyMaterial keys, ServerConfig cfg) {
         this.persister = new ConfigDocumentPersister(documents, NAMESPACE, keys.masterKey(), "yaml");
         this.seed = cfg.auth();
         load();

@@ -1,7 +1,7 @@
 package com.inspur.beichen.web;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.metrics.VmQueryClient;
 import com.inspur.beichen.selfmon.SelfMonitor;
 import org.slf4j.Logger;
@@ -92,7 +92,7 @@ public class ReadinessService {
      * @param ds      状态库数据源
      * @param monitor 自监控收集器
      */
-    public ReadinessService(LegacyConfig cfg, VmQueryClient vm, DataSource ds, SelfMonitor monitor) {
+    public ReadinessService(ServerConfig cfg, VmQueryClient vm, DataSource ds, SelfMonitor monitor) {
         this(() -> vm.queryExpr("self_uptime_seconds"),
                 () -> {
                     try (Connection conn = ds.getConnection()) {

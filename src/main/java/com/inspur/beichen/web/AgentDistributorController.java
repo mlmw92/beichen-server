@@ -1,6 +1,6 @@
 package com.inspur.beichen.web;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.node.AgentUpgradeService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.FileSystemResource;
@@ -48,14 +48,14 @@ public class AgentDistributorController {
     private final String agentSecret;
 
     /** 从配置读取 binDir、脚本路径与 Agent 认证参数，缺省值分别为 ./dist 与 ./deploy/agent-install.sh。 */
-    public AgentDistributorController(LegacyConfig cfg) {
+    public AgentDistributorController(ServerConfig cfg) {
         String bin = cfg == null || cfg.agentBinDir() == null || cfg.agentBinDir().isBlank()
                 ? "./dist" : cfg.agentBinDir().trim();
         String script = cfg == null || cfg.agentScriptPath() == null || cfg.agentScriptPath().isBlank()
                 ? "./deploy/agent-install.sh" : cfg.agentScriptPath().trim();
         this.binDir = Path.of(bin).toAbsolutePath().normalize();
         this.scriptPath = Path.of(script);
-        LegacyConfig.AgentAuth auth = cfg == null ? null : cfg.agentAuth();
+        ServerConfig.AgentAuth auth = cfg == null ? null : cfg.agentAuth();
         this.agentAuthEnabled = auth != null && auth.enabled();
         this.agentSecret = auth == null || auth.secret() == null ? "" : auth.secret();
     }

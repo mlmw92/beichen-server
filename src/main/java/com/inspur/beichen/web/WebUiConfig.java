@@ -1,6 +1,6 @@
 package com.inspur.beichen.web;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.Resource;
@@ -24,8 +24,8 @@ public class WebUiConfig implements WebMvcConfigurer {
     private final String webDir;
 
     /** 从配置读取 webDir；配置缺失时视为未配置。 */
-    public WebUiConfig(ObjectProvider<LegacyConfig> cfg) {
-        LegacyConfig config = cfg.getIfAvailable();
+    public WebUiConfig(ObjectProvider<ServerConfig> cfg) {
+        ServerConfig config = cfg.getIfAvailable();
         this.webDir = config == null || config.webDir() == null ? "" : config.webDir().trim();
     }
 

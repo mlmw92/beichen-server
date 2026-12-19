@@ -84,7 +84,7 @@ class UpgradeControllerTest {
                 tmp.resolve("upgrades"), tmp.resolve("bin"), tmp.resolve("web"),
                 tmp.resolve("agent-dist"), tmp.resolve("deploy/agent-install.sh"),
                 3, true, "monitor-server.service", currentVersion,
-                tmp.resolve("server.yaml"), List.of()));
+                tmp.resolve("application.yml"), List.of()));
         m.setRestarter(() -> { });
         return m;
     }

@@ -1,6 +1,6 @@
 package com.inspur.beichen.configdoc;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -27,7 +27,7 @@ public class KeyMaterial {
     private final byte[] auditKey;
 
     /** 按配置加载或首次生成主密钥与审计链密钥。 */
-    public KeyMaterial(LegacyConfig cfg) {
+    public KeyMaterial(ServerConfig cfg) {
         this.masterKey = loadOrCreateMaster(cfg.database().masterKeyFile());
         this.auditKey = loadOrCreateAudit(cfg.auditKeyFile());
     }

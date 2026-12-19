@@ -107,7 +107,7 @@ class GeoipControllerTest {
                 "application/octet-stream", GeoDbTest.builtinBytes());
         readonlyMvc.perform(multipart("/api/v1/system/geoip/upload").file(file))
                 .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.error").value("未配置 IP 地理库存放路径（server.yaml: geoipFile）"));
+                .andExpect(jsonPath("$.error").value("未配置 IP 地理库存放路径（application.yml: beichen.geoip-file）"));
     }
 
     @Test

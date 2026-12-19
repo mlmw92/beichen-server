@@ -16,7 +16,7 @@ public class StateDbConfig {
 
     /** 根据 database 配置创建连接池；最小空闲连接数不超过最大连接数。 */
     @Bean(destroyMethod = "close")
-    public DataSource dataSource(LegacyConfig cfg) {
+    public DataSource dataSource(ServerConfig cfg) {
         HikariConfig hikari = new HikariConfig();
         hikari.setJdbcUrl(JdbcUrl.fromGoDsn(cfg.database().driver(), cfg.database().dsn()));
         hikari.setMaximumPoolSize(cfg.database().maxOpenConns());

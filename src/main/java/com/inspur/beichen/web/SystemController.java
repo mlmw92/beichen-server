@@ -1,7 +1,7 @@
 package com.inspur.beichen.web;
 
 import com.inspur.beichen.auth.RequirePermission;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.dial.DialStatusService;
 import com.inspur.beichen.ingest.AgentAuth;
 import com.inspur.beichen.node.AgentUpgradeService;
@@ -20,7 +20,7 @@ public class SystemController {
     public static final String VERSION = "1.0.0";
 
     /** Agent 认证配置（安装命令拼接与密钥下发）。 */
-    private final LegacyConfig.AgentAuth agentAuth;
+    private final ServerConfig.AgentAuth agentAuth;
     /** 运行期 Agent 密钥校验器。 */
     private final AgentAuth agentAuthCheck;
     /** 拨测公开状态服务。 */
@@ -30,10 +30,10 @@ public class SystemController {
     /** Agent 升级服务，用于读取 CDN 中的最新 Agent 版本。 */
     private final AgentUpgradeService agentUpgrade;
     /** 管理端登录认证配置（用于安装信息的密钥保护判断）。 */
-    private LegacyConfig.Auth authConfig;
+    private ServerConfig.Auth authConfig;
 
     /** 注入 Agent 认证、拨测状态、就绪检查与 Agent 升级服务依赖。 */
-    public SystemController(LegacyConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
+    public SystemController(ServerConfig.AgentAuth agentAuth, AgentAuth agentAuthCheck,
                             DialStatusService dialStatus, ReadinessService readiness,
                             AgentUpgradeService agentUpgrade) {
         this.agentAuth = agentAuth;
@@ -45,7 +45,7 @@ public class SystemController {
 
     /** 可选注入管理端登录认证配置（安装信息在未开启登录认证时拒绝下发 Agent 密钥）。 */
     @Autowired(required = false)
-    public void setAuthConfig(LegacyConfig.Auth authConfig) {
+    public void setAuthConfig(ServerConfig.Auth authConfig) {
         this.authConfig = authConfig;
     }
 

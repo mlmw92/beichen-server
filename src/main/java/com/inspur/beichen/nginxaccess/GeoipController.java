@@ -71,7 +71,7 @@ public class GeoipController {
     public ResponseEntity<?> upload(@RequestParam(value = "file", required = false) MultipartFile file) {
         if (db.overridePath().isEmpty()) {
             return ResponseEntity.status(503).body(Map.of("error",
-                    "未配置 IP 地理库存放路径（server.yaml: geoipFile）"));
+                    "未配置 IP 地理库存放路径（application.yml: beichen.geoip-file）"));
         }
         if (file == null) {
             return ResponseEntity.badRequest().body(Map.of("error", "缺少上传文件（表单字段 file）"));

@@ -38,7 +38,7 @@ class UpgradeManagerTest {
                 tmp.resolve("agent-dist"),
                 tmp.resolve("deploy/agent-install.sh"),
                 3, true, "monitor-server.service", currentVersion,
-                tmp.resolve("server.yaml"), List.of());
+                tmp.resolve("application.yml"), List.of());
     }
 
     private UpgradeManager manager(String currentVersion) {
@@ -131,7 +131,7 @@ class UpgradeManagerTest {
         Files.writeString(tmp.resolve("web/index.html"), "old-web", StandardCharsets.UTF_8);
         Files.writeString(tmp.resolve("agent-dist/agent/linux/" + arch + "/agent"), "old-agent", StandardCharsets.UTF_8);
         Files.writeString(tmp.resolve("deploy/agent-install.sh"), "old-script", StandardCharsets.UTF_8);
-        Files.writeString(tmp.resolve("server.yaml"), "listen: ':8080'\n", StandardCharsets.UTF_8);
+        Files.writeString(tmp.resolve("application.yml"), "server:\n  port: 8080\n", StandardCharsets.UTF_8);
     }
 
     @Test
@@ -296,8 +296,8 @@ class UpgradeManagerTest {
         try (Stream<Path> configs = Files.list(backup.resolve("configs"))) {
             List<Path> list = configs.toList();
             assertEquals(1, list.size());
-            assertTrue(list.get(0).getFileName().toString().startsWith("server.yaml-v1.1.0-"));
-            assertEquals("listen: ':8080'\n", Files.readString(list.get(0)));
+            assertTrue(list.get(0).getFileName().toString().startsWith("application.yml-v1.1.0-"));
+            assertEquals("server:\n  port: 8080\n", Files.readString(list.get(0)));
         }
 
         List<UpgradeHistoryEntry> history = m.history();
@@ -355,7 +355,7 @@ class UpgradeManagerTest {
         UpgradeManager.Config cfg = new UpgradeManager.Config(
                 tmp.resolve("upgrades"), tmp.resolve("bin"), tmp.resolve("web"),
                 tmp.resolve("agent-dist"), tmp.resolve("deploy/agent-install.sh"),
-                3, false, "monitor-server.service", "1.0.0", tmp.resolve("server.yaml"), List.of());
+                3, false, "monitor-server.service", "1.0.0", tmp.resolve("application.yml"), List.of());
         UpgradeManager m = new UpgradeManager(cfg);
         m.upload(packageBytes("1.1.0"));
         UpgradeException restartErr = assertThrows(UpgradeException.class, () -> m.apply("tester"));
@@ -457,7 +457,7 @@ class UpgradeManagerTest {
         UpgradeManager.Config cfg = new UpgradeManager.Config(
                 tmp.resolve("upgrades"), tmp.resolve("bin"), tmp.resolve("web"),
                 tmp.resolve("agent-dist"), tmp.resolve("deploy/agent-install.sh"),
-                2, true, "monitor-server.service", "1.0.0", tmp.resolve("server.yaml"), List.of());
+                2, true, "monitor-server.service", "1.0.0", tmp.resolve("application.yml"), List.of());
         UpgradeManager m = new UpgradeManager(cfg);
         m.setRestarter(() -> { });
         m.upload(packageBytes("1.1.0"));

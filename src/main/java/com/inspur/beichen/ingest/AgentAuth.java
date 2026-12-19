@@ -1,6 +1,6 @@
 package com.inspur.beichen.ingest;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
@@ -11,10 +11,10 @@ import java.security.MessageDigest;
 public class AgentAuth {
 
     /** Agent 认证配置。 */
-    private final LegacyConfig.AgentAuth config;
+    private final ServerConfig.AgentAuth config;
 
     /** 注入 Agent 认证配置。 */
-    public AgentAuth(LegacyConfig.AgentAuth config) {
+    public AgentAuth(ServerConfig.AgentAuth config) {
         this.config = config;
     }
 

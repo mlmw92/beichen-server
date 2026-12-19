@@ -1,6 +1,6 @@
 package com.inspur.beichen.ingest;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.node.NodeRegistry;
 import com.inspur.beichen.node.NodeStore;
@@ -28,17 +28,17 @@ class IngestControllerTest {
     @TestConfiguration
     static class TestBeans {
         @Bean
-        LegacyConfig legacyConfig() {
-            return new LegacyConfig(":0",
-                    new LegacyConfig.Tsdb("victoriametrics", "http://127.0.0.1:1", "http://127.0.0.1:1",
+        ServerConfig legacyConfig() {
+            return new ServerConfig(
+                    new ServerConfig.Tsdb("victoriametrics", "http://127.0.0.1:1", "http://127.0.0.1:1",
                             "/api/v1/write", "/api/v1/query", "/api/v1/query_range", 1, 1),
-                    new LegacyConfig.Database("mysql", "jdbc:h2:mem:ingest", 4, 2, 60, ""),
-                    new LegacyConfig.Auth(false, "", "", "test-secret"),
-                    new LegacyConfig.AgentAuth(true, "agent-secret"));
+                    new ServerConfig.Database("mysql", "jdbc:h2:mem:ingest", 4, 2, 60, ""),
+                    new ServerConfig.Auth(false, "", "", "test-secret"),
+                    new ServerConfig.AgentAuth(true, "agent-secret"));
         }
 
         @Bean
-        AgentAuth agentAuth(LegacyConfig cfg) {
+        AgentAuth agentAuth(ServerConfig cfg) {
             return new AgentAuth(cfg.agentAuth());
         }
 

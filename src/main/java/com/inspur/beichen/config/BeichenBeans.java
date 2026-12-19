@@ -75,13 +75,12 @@ import com.inspur.beichen.upgrade.UpgradeManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 
-import java.io.IOException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -90,6 +89,7 @@ import java.util.Optional;
 
 /** 应用装配层：集中创建配置、存储、调度器、客户端与控制器等 Bean，并注入跨模块依赖。 */
 @Configuration
+@EnableConfigurationProperties(BeichenProperties.class)
 public class BeichenBeans {
 
     /** 启动日志。 */
@@ -98,23 +98,23 @@ public class BeichenBeans {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     /**
-     * 加载 server.yaml；启用认证但未配置 secret 时自动生成随机密钥并告警，
+     * 把 application.yml 的 beichen 段转换为运行时配置；启用认证但未配置 secret 时自动生成随机密钥并告警，
      * 保证服务可启动但重启后令牌/Agent 密钥会变化。
      */
     @Bean
-    public LegacyConfig legacyConfig(@Value("${beichen.config-file:./server.yaml}") String path) throws IOException {
-        LegacyConfig cfg = new LegacyConfigLoader().load(java.nio.file.Path.of(path));
-        LegacyConfig.Auth auth = cfg.auth();
+    public ServerConfig serverConfig(BeichenProperties props) {
+        ServerConfig cfg = props.toServerConfig();
+        ServerConfig.Auth auth = cfg.auth();
         if (auth.enabled() && isBlank(auth.secret())) {
-            auth = new LegacyConfig.Auth(true, auth.username(), auth.password(), randomSecret());
-            LOG.warn("auth.secret 未配置，已自动生成随机密钥（重启后登录失效，建议写入配置固定）");
+            auth = new ServerConfig.Auth(true, auth.username(), auth.password(), randomSecret());
+            LOG.warn("beichen.auth.secret 未配置，已自动生成随机密钥（重启后登录失效，建议写入配置固定）");
         }
-        LegacyConfig.AgentAuth agentAuth = cfg.agentAuth();
+        ServerConfig.AgentAuth agentAuth = cfg.agentAuth();
         if (agentAuth.enabled() && isBlank(agentAuth.secret())) {
-            agentAuth = new LegacyConfig.AgentAuth(true, randomSecret());
-            LOG.warn("agentAuth.secret 未配置，已自动生成随机密钥（重启会变，建议写入配置固定）");
+            agentAuth = new ServerConfig.AgentAuth(true, randomSecret());
+            LOG.warn("beichen.agent-auth.secret 未配置，已自动生成随机密钥（重启会变，建议写入配置固定）");
         }
-        return new LegacyConfig(cfg.listen(), cfg.tsdb(), cfg.database(), auth, agentAuth,
+        return new ServerConfig(cfg.tsdb(), cfg.database(), auth, agentAuth,
                 cfg.logVictoriaLogs(), cfg.auditKeyFile(), cfg.webDir(), cfg.offlineTimeout(),
                 cfg.agentBinDir(), cfg.agentScriptPath(), cfg.dataDir(), cfg.reportDir(),
                 cfg.upgrade(), cfg.geoipFile());
@@ -134,19 +134,19 @@ public class BeichenBeans {
 
     /** 暴露认证配置供其他 Bean 注入。 */
     @Bean
-    public LegacyConfig.Auth authConfig(LegacyConfig cfg) {
+    public ServerConfig.Auth authConfig(ServerConfig cfg) {
         return cfg.auth();
     }
 
     /** 暴露 Agent 认证配置供其他 Bean 注入。 */
     @Bean
-    public LegacyConfig.AgentAuth agentAuthConfig(LegacyConfig cfg) {
+    public ServerConfig.AgentAuth agentAuthConfig(ServerConfig cfg) {
         return cfg.agentAuth();
     }
 
     /** 使用认证密钥创建 TokenService。 */
     @Bean
-    public TokenService tokenService(LegacyConfig cfg) {
+    public TokenService tokenService(ServerConfig cfg) {
         return new TokenService(cfg.auth().secret());
     }
 
@@ -170,7 +170,7 @@ public class BeichenBeans {
 
     /** 报告生成接口的请求体上限为日志上报上限的 4 倍（日志上限非法时回退 4MB）。 */
     @Bean
-    public FilterRegistrationBean<BodyLimitFilter> reportBodyLimit(LegacyConfig cfg) {
+    public FilterRegistrationBean<BodyLimitFilter> reportBodyLimit(ServerConfig cfg) {
         long logMax = cfg.logVictoriaLogs().maxBodyBytes() > 0
                 ? cfg.logVictoriaLogs().maxBodyBytes() : 4L << 20;
         FilterRegistrationBean<BodyLimitFilter> reg =
@@ -209,7 +209,7 @@ public class BeichenBeans {
 
     /** 自监控指标周期上报：使用未注入监控的原始写入客户端，避免自计数。 */
     @Bean
-    public SelfMonitorReporter selfMonitorReporter(LegacyConfig cfg, SelfMonitor monitor) {
+    public SelfMonitorReporter selfMonitorReporter(ServerConfig cfg, SelfMonitor monitor) {
         RemoteWriteClient raw = new RemoteWriteClient(cfg.tsdb().addr(), cfg.tsdb().writePath(),
                 cfg.tsdb().writeTimeout());
         return new SelfMonitorReporter(monitor, raw::write);
@@ -217,7 +217,7 @@ public class BeichenBeans {
 
     /** 时序库写入客户端（Remote Write），写入次数计入自监控。 */
     @Bean
-    public RemoteWriteClient remoteWriteClient(LegacyConfig cfg, SelfMonitor monitor) {
+    public RemoteWriteClient remoteWriteClient(ServerConfig cfg, SelfMonitor monitor) {
         RemoteWriteClient client = new RemoteWriteClient(cfg.tsdb().addr(), cfg.tsdb().writePath(),
                 cfg.tsdb().writeTimeout());
         client.setMonitor(monitor);
@@ -226,7 +226,7 @@ public class BeichenBeans {
 
     /** 时序库查询客户端（即时/区间查询），查询次数计入自监控。 */
     @Bean
-    public VmQueryClient vmQueryClient(LegacyConfig cfg, SelfMonitor monitor) {
+    public VmQueryClient vmQueryClient(ServerConfig cfg, SelfMonitor monitor) {
         VmQueryClient client = new VmQueryClient(cfg.tsdb().queryAddr(), cfg.tsdb().queryPath(),
                 cfg.tsdb().queryRangePath(), cfg.tsdb().queryTimeout());
         client.setMonitor(monitor);
@@ -235,7 +235,7 @@ public class BeichenBeans {
 
     /** 就绪探针检查服务：真实探测时序库、状态库与告警评估节拍。 */
     @Bean
-    public ReadinessService readinessService(LegacyConfig cfg, VmQueryClient vm,
+    public ReadinessService readinessService(ServerConfig cfg, VmQueryClient vm,
                                              javax.sql.DataSource dataSource, SelfMonitor monitor) {
         return new ReadinessService(cfg, vm, dataSource, monitor);
     }
@@ -244,7 +244,7 @@ public class BeichenBeans {
     @Bean
     public RetentionManager retentionManager(ConfigDocumentStore documents, AckStore acks,
                                              ReportGenerator reports, AuditStore audit,
-                                             SecurityStore security, LegacyConfig cfg) {
+                                             SecurityStore security, ServerConfig cfg) {
         String tsdbAddr = cfg.tsdb() == null || cfg.tsdb().addr() == null ? "" : cfg.tsdb().addr();
         String logsBackend = cfg.logVictoriaLogs() != null && cfg.logVictoriaLogs().enabled()
                 ? "victorialogs" : "";
@@ -253,10 +253,10 @@ public class BeichenBeans {
 
     /** IP 地理库：默认加载 {@code <dataDir>/geoip/ip2region_v4.xdb}，缺失时回退内置库。 */
     @Bean
-    public com.inspur.beichen.nginxaccess.GeoDb geoDb(LegacyConfig cfg) {
+    public com.inspur.beichen.nginxaccess.GeoDb geoDb(ServerConfig cfg) {
         String path = cfg.geoipFile();
         if (path == null || path.isBlank()) {
-            path = LegacyConfig.defaultGeoipFile(cfg.dataDir());
+            path = ServerConfig.defaultGeoipFile(cfg.dataDir());
         }
         return new com.inspur.beichen.nginxaccess.GeoDb(path);
     }
@@ -344,7 +344,7 @@ public class BeichenBeans {
 
     /** Agent 升级服务：从 agentBinDir 分发二进制并下发升级任务。 */
     @Bean
-    public AgentUpgradeService agentUpgradeService(NodeRegistry nodes, LegacyConfig cfg) {
+    public AgentUpgradeService agentUpgradeService(NodeRegistry nodes, ServerConfig cfg) {
         return new AgentUpgradeService(nodes, java.nio.file.Path.of(
                 cfg.agentBinDir() == null || cfg.agentBinDir().isBlank() ? "./dist" : cfg.agentBinDir()),
                 AgentUpgradeService.VERSION);
@@ -358,10 +358,10 @@ public class BeichenBeans {
 
     /** K8s 直连凭据文件：<dataDir>/k8s-live.yaml，每次查询时读取。 */
     @Bean
-    public K8sLiveConfig k8sLiveConfig(LegacyConfig cfg) {
+    public K8sLiveConfig k8sLiveConfig(ServerConfig cfg) {
         return new K8sLiveConfig(java.nio.file.Path.of(
                 cfg.dataDir() == null || cfg.dataDir().isBlank()
-                        ? LegacyConfig.DEFAULT_DATA_DIR : cfg.dataDir(),
+                        ? ServerConfig.DEFAULT_DATA_DIR : cfg.dataDir(),
                 "k8s-live.yaml"));
     }
 
@@ -511,7 +511,7 @@ public class BeichenBeans {
 
     /** VictoriaLogs 日志客户端（写入与查询）。 */
     @Bean
-    public VictoriaLogsClient victoriaLogsClient(LegacyConfig cfg) {
+    public VictoriaLogsClient victoriaLogsClient(ServerConfig cfg) {
         return new VictoriaLogsClient(cfg.logVictoriaLogs());
     }
 
@@ -525,9 +525,9 @@ public class BeichenBeans {
     @Bean
     public ReportGenerator reportGenerator(NodeRegistry nodes, VmQueryClient vm, SecurityStore securityStore,
                                            AssetStore assets, InspectStore inspect, VictoriaLogsClient logs,
-                                           LegacyConfig cfg) {
+                                           ServerConfig cfg) {
         String dir = cfg.reportDir() == null || cfg.reportDir().isBlank()
-                ? LegacyConfig.defaultReportDir(cfg.dataDir()) : cfg.reportDir();
+                ? ServerConfig.defaultReportDir(cfg.dataDir()) : cfg.reportDir();
         ReportGenerator generator = new ReportGenerator(nodes, new ReportMetrics.VmReportMetrics(vm),
                 securityStore, java.nio.file.Path.of(dir));
         generator.setAssets(new StoreReportAssets(assets, inspect));
@@ -556,26 +556,25 @@ public class BeichenBeans {
 
     /**
      * 系统升级管理器：默认启用，工作目录默认 {@code <dataDir>/upgrades}。
-     * 禁用时返回 disabled 实例，接口统一返回 503/空列表（与 Go 版 upgrader=nil 一致）。
+     * 禁用时返回 disabled 实例，接口统一返回 503/空列表。
      */
     @Bean
-    public UpgradeManager upgradeManager(LegacyConfig cfg,
-                                         @Value("${beichen.config-file:./server.yaml}") String configPath) {
-        LegacyConfig.Upgrade uc = cfg.upgrade();
+    public UpgradeManager upgradeManager(ServerConfig cfg, BeichenProperties props) {
+        ServerConfig.Upgrade uc = cfg.upgrade();
         if (uc == null || !uc.enabled()) {
             return UpgradeManager.disabled();
         }
         String webDir = isBlank(cfg.webDir()) ? "/etc/monitor-server/web" : cfg.webDir();
         String agentBin = isBlank(cfg.agentBinDir()) ? "./dist" : cfg.agentBinDir();
         String script = isBlank(cfg.agentScriptPath()) ? "./deploy/agent-install.sh" : cfg.agentScriptPath();
-        String dir = isBlank(uc.dir()) ? LegacyConfig.defaultUpgradeDir(cfg.dataDir()) : uc.dir();
+        String dir = isBlank(uc.dir()) ? ServerConfig.defaultUpgradeDir(cfg.dataDir()) : uc.dir();
         String binDir = isBlank(uc.binDir()) ? "/usr/local/bin" : uc.binDir();
         String service = isBlank(uc.service()) ? "monitor-server.service" : uc.service();
-        // 未显式配置的目录回退到与 Go 版一致的默认值；serverConfigPath 固定为当前加载的配置文件
+        // serverConfigPath 为升级前需要备份的外部 application.yml 路径
         return new UpgradeManager(new UpgradeManager.Config(
                 Path.of(dir), Path.of(binDir), Path.of(webDir), Path.of(agentBin), Path.of(script),
                 uc.backupKeep(), uc.useSystemd(), service, AgentUpgradeService.VERSION,
-                Path.of(configPath), List.of()));
+                Path.of(props.getSelfConfigPath()), List.of()));
     }
 
     /** 系统升级接口控制器：装配升级管理器与审批门禁（apply/rollback-to 走双人复核）。 */

@@ -3,9 +3,8 @@ package com.inspur.beichen.config;
 import java.nio.file.Path;
 
 /**
- * 服务端主配置（对应 server.yaml），字段与英招 Go 版配置保持兼容。
+ * 服务端主配置（由 application.yml 的 {@code beichen} 段绑定生成）。
  *
- * @param listen            监听地址（默认 :8080）
  * @param tsdb              时序库连接配置
  * @param database          状态库连接配置
  * @param auth              管理端登录认证配置
@@ -21,8 +20,7 @@ import java.nio.file.Path;
  * @param upgrade           系统升级模块配置
  * @param geoipFile         IP 地理库（ip2region v4 xdb）覆盖文件路径
  */
-public record LegacyConfig(
-        String listen,
+public record ServerConfig(
         Tsdb tsdb,
         Database database,
         Auth auth,
@@ -40,7 +38,7 @@ public record LegacyConfig(
 
     public static final String DEFAULT_DATA_DIR = "/var/lib/monitor-server";
 
-    /** 审计链密钥默认路径，与英招 Go 版默认配置一致。 */
+    /** 审计链密钥默认路径。 */
     public static final String DEFAULT_AUDIT_KEY_FILE = "/etc/monitor-server/audit.key";
 
     /** IP 地理库覆盖文件默认路径：{@code <dataDir>/geoip/ip2region_v4.xdb}。 */
@@ -61,15 +59,15 @@ public record LegacyConfig(
         return Path.of(base, "upgrades").toString();
     }
 
-    /** 升级模块默认配置，与英招 Go 版默认值一致。 */
+    /** 升级模块默认配置。 */
     public static Upgrade defaultUpgrade(String dataDir) {
         return new Upgrade(true, defaultUpgradeDir(dataDir), "/usr/local/bin", 3, true,
                 "monitor-server.service");
     }
 
     /** 精简构造器：日志、审计、界面与 Agent 分发使用默认值。 */
-    public LegacyConfig(String listen, Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth) {
-        this(listen, tsdb, database, auth, agentAuth,
+    public ServerConfig(Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth) {
+        this(tsdb, database, auth, agentAuth,
                 new LogVictoriaLogs("", 10, 30, 4L << 20, 1L << 20), "", "", 60,
                 "./dist", "./deploy/agent-install.sh", DEFAULT_DATA_DIR,
                 defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR),
@@ -77,41 +75,41 @@ public record LegacyConfig(
     }
 
     /** 指定日志与离线阈值的构造器：Agent 分发、数据目录、报告与升级使用默认值。 */
-    public LegacyConfig(String listen, Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth,
+    public ServerConfig(Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth,
                         LogVictoriaLogs logVictoriaLogs, String auditKeyFile, String webDir,
                         int offlineTimeout) {
-        this(listen, tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
+        this(tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
                 offlineTimeout, "./dist", "./deploy/agent-install.sh", DEFAULT_DATA_DIR,
                 defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR),
                 defaultGeoipFile(DEFAULT_DATA_DIR));
     }
 
     /** 追加 Agent 分发目录与脚本路径的构造器。 */
-    public LegacyConfig(String listen, Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth,
+    public ServerConfig(Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth,
                         LogVictoriaLogs logVictoriaLogs, String auditKeyFile, String webDir,
                         int offlineTimeout, String agentBinDir, String agentScriptPath) {
-        this(listen, tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
+        this(tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
                 offlineTimeout, agentBinDir, agentScriptPath, DEFAULT_DATA_DIR,
                 defaultReportDir(DEFAULT_DATA_DIR), defaultUpgrade(DEFAULT_DATA_DIR),
                 defaultGeoipFile(DEFAULT_DATA_DIR));
     }
 
     /** 追加 dataDir 的构造器：报告目录与升级目录由其派生默认值。 */
-    public LegacyConfig(String listen, Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth,
+    public ServerConfig(Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth,
                         LogVictoriaLogs logVictoriaLogs, String auditKeyFile, String webDir,
                         int offlineTimeout, String agentBinDir, String agentScriptPath,
                         String dataDir) {
-        this(listen, tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
+        this(tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
                 offlineTimeout, agentBinDir, agentScriptPath, dataDir,
                 defaultReportDir(dataDir), defaultUpgrade(dataDir), defaultGeoipFile(dataDir));
     }
 
     /** 追加 reportDir 的构造器：升级配置使用默认值。 */
-    public LegacyConfig(String listen, Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth,
+    public ServerConfig(Tsdb tsdb, Database database, Auth auth, AgentAuth agentAuth,
                         LogVictoriaLogs logVictoriaLogs, String auditKeyFile, String webDir,
                         int offlineTimeout, String agentBinDir, String agentScriptPath,
                         String dataDir, String reportDir) {
-        this(listen, tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
+        this(tsdb, database, auth, agentAuth, logVictoriaLogs, auditKeyFile, webDir,
                 offlineTimeout, agentBinDir, agentScriptPath, dataDir, reportDir,
                 defaultUpgrade(dataDir), defaultGeoipFile(dataDir));
     }
@@ -137,7 +135,7 @@ public record LegacyConfig(
      * 状态库（关系库）配置。
      *
      * @param driver                 数据库驱动（当前仅支持 mysql）
-     * @param dsn                    Go 风格 DSN 或 jdbc URL
+     * @param dsn                    JDBC URL 或 MySQL DSN
      * @param maxOpenConns           连接池最大连接数
      * @param maxIdleConns           连接池最小空闲连接数
      * @param connMaxLifetimeSeconds 连接最长存活时间（秒）
@@ -152,6 +150,7 @@ public record LegacyConfig(
      *
      * @param enabled  是否启用登录认证
      * @param username 初始管理员用户名
+     * @param password 初始管理员密码哈希
      * @param secret   Token 签名密钥（为空时启动自动生成随机值）
      */
     public record Auth(boolean enabled, String username, String password, String secret) {
@@ -184,7 +183,7 @@ public record LegacyConfig(
     }
 
     /**
-     * 系统升级模块配置，与英招 server.yaml 的 {@code upgrade} 段对应。
+     * 系统升级模块配置。
      *
      * @param enabled    是否启用升级功能（默认 true）
      * @param dir        升级工作目录（默认 {@code <dataDir>/upgrades}）

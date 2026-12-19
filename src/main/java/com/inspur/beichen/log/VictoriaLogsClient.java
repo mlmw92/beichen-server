@@ -2,7 +2,7 @@ package com.inspur.beichen.log;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -71,8 +71,8 @@ public class VictoriaLogsClient {
     /** 查询用 HTTP 客户端。 */
     private final HttpClient queryClient;
 
-    /** 创建 VictoriaLogsClient 实例，接收LegacyConfig.LogVictoriaLogs。 */
-    public VictoriaLogsClient(LegacyConfig.LogVictoriaLogs cfg) {
+    /** 创建 VictoriaLogsClient 实例，接收ServerConfig.LogVictoriaLogs。 */
+    public VictoriaLogsClient(ServerConfig.LogVictoriaLogs cfg) {
         this.addr = cfg.addr() == null ? "" : cfg.addr().replaceAll("/+$", "");
         this.writeTimeout = Duration.ofSeconds(Math.max(1, cfg.writeTimeout()));
         this.queryTimeout = Duration.ofSeconds(Math.max(1, cfg.queryTimeout()));

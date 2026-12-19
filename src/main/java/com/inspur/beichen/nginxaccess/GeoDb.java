@@ -135,7 +135,7 @@ public class GeoDb {
      */
     public synchronized DBInfo replace(byte[] data) {
         if (overridePath.isEmpty()) {
-            throw new IllegalArgumentException("未配置 IP 地理库存放路径（server.yaml: geoipFile）");
+            throw new IllegalArgumentException("未配置 IP 地理库存放路径（application.yml: beichen.geoip-file）");
         }
         if (data == null) {
             throw new IllegalArgumentException("文件过小，不是有效的 ip2region xdb 文件");

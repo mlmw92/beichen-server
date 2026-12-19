@@ -1,6 +1,6 @@
 package com.inspur.beichen.web;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,8 +42,8 @@ class AgentDistributorControllerTest {
     }
 
     private AgentDistributorController controller(boolean authEnabled, String secret) {
-        LegacyConfig cfg = new LegacyConfig(":0", null, null, null,
-                new LegacyConfig.AgentAuth(authEnabled, secret), null, "", "",
+        ServerConfig cfg = new ServerConfig(null, null, null,
+                new ServerConfig.AgentAuth(authEnabled, secret), null, "", "",
                 60, tmp.resolve("dist").toString(), script.toString());
         return new AgentDistributorController(cfg);
     }
@@ -73,8 +73,8 @@ class AgentDistributorControllerTest {
         Path dirScript = tmp.resolve("script-dir/agent-install.sh");
         Files.createDirectories(dirScript.getParent());
         Files.writeString(dirScript, "#!/bin/sh\necho dir\n", StandardCharsets.UTF_8);
-        LegacyConfig cfg = new LegacyConfig(":0", null, null, null,
-                new LegacyConfig.AgentAuth(false, ""), null, "", "", 60,
+        ServerConfig cfg = new ServerConfig(null, null, null,
+                new ServerConfig.AgentAuth(false, ""), null, "", "", 60,
                 tmp.resolve("dist").toString(), dirScript.getParent().toString());
         ResponseEntity<?> fromDir = new AgentDistributorController(cfg).installScript();
         assertEquals(200, fromDir.getStatusCode().value());
@@ -134,7 +134,7 @@ class AgentDistributorControllerTest {
     @Test
     void rejectsTraversalAndMissingFiles() {
         AgentDistributorController c = controller(false, "");
-        assertEquals(403, c.bin(get("/bin/../server.yaml")).getStatusCode().value());
+        assertEquals(403, c.bin(get("/bin/../application.yml")).getStatusCode().value());
         assertEquals(403, c.bin(get("/bin/linux/%2e%2e/agent")).getStatusCode().value());
         assertEquals(404, c.bin(get("/bin/linux/riscv64/agent")).getStatusCode().value());
     }

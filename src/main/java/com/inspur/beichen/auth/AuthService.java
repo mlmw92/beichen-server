@@ -1,6 +1,6 @@
 package com.inspur.beichen.auth;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -13,20 +13,20 @@ import java.util.Optional;
 public class AuthService {
 
     /** 认证配置（开关、初始管理员、密钥）。 */
-    private final LegacyConfig.Auth config;
+    private final ServerConfig.Auth config;
     /** 无状态令牌服务。 */
     private final TokenService tokens;
     /** 多用户存储；未启用多用户时为 null。 */
     private final AuthStore users;
 
     /** 不注入多用户存储的构造器（测试/精简模式）。 */
-    public AuthService(LegacyConfig.Auth config, TokenService tokens) {
+    public AuthService(ServerConfig.Auth config, TokenService tokens) {
         this(config, tokens, null);
     }
 
     /** Spring 注入构造器。 */
     @Autowired
-    public AuthService(LegacyConfig.Auth config, TokenService tokens, AuthStore users) {
+    public AuthService(ServerConfig.Auth config, TokenService tokens, AuthStore users) {
         this.config = config;
         this.tokens = tokens;
         this.users = users;

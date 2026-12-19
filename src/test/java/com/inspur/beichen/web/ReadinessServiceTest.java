@@ -1,7 +1,7 @@
 package com.inspur.beichen.web;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.selfmon.SelfMonitor;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
@@ -140,7 +140,7 @@ class ReadinessServiceTest {
         }, () -> {
         }, "victoriametrics", mon, clock::get);
         SystemController controller = new SystemController(
-                new LegacyConfig.AgentAuth(false, ""), null, null, service, null);
+                new ServerConfig.AgentAuth(false, ""), null, null, service, null);
 
         ResponseEntity<Map<String, Object>> resp = controller.readyz();
 

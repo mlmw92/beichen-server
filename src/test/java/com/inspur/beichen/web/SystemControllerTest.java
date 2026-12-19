@@ -1,6 +1,6 @@
 package com.inspur.beichen.web;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.dial.DialStatusService;
 import com.inspur.beichen.ingest.AgentAuth;
 import com.inspur.beichen.node.AgentUpgradeService;
@@ -18,7 +18,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** 系统接口：安装信息（含代理模板与密钥保护）与 Agent 接入鉴权预检。 */
 class SystemControllerTest {
 
-    private MockMvc mvc(LegacyConfig.AgentAuth agentAuth, LegacyConfig.Auth auth) {
+    private MockMvc mvc(ServerConfig.AgentAuth agentAuth, ServerConfig.Auth auth) {
         AgentAuth checker = new AgentAuth(agentAuth);
         AgentUpgradeService upgrade = mock(AgentUpgradeService.class);
         org.mockito.Mockito.when(upgrade.latestVersion()).thenReturn("1.45.1");
@@ -30,7 +30,7 @@ class SystemControllerTest {
 
     @Test
     void versionReportsServerAndLatestAgentVersion() throws Exception {
-        mvc(new LegacyConfig.AgentAuth(false, ""), auth(false))
+        mvc(new ServerConfig.AgentAuth(false, ""), auth(false))
                 .perform(get("/api/v1/version"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.server").value("1.0.0"))
@@ -38,13 +38,13 @@ class SystemControllerTest {
                 .andExpect(jsonPath("$.agent").value("1.45.1"));
     }
 
-    private static LegacyConfig.Auth auth(boolean enabled) {
-        return new LegacyConfig.Auth(enabled, "admin", "", "token-secret");
+    private static ServerConfig.Auth auth(boolean enabled) {
+        return new ServerConfig.Auth(enabled, "admin", "", "token-secret");
     }
 
     @Test
     void installInfoRejectsWhenAgentAuthEnabledButLoginDisabled() throws Exception {
-        mvc(new LegacyConfig.AgentAuth(true, "agent-secret"), auth(false))
+        mvc(new ServerConfig.AgentAuth(true, "agent-secret"), auth(false))
                 .perform(get("/api/v1/install-info"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error").value(
@@ -54,7 +54,7 @@ class SystemControllerTest {
     @Test
     @SuppressWarnings("unchecked")
     void installInfoReturnsFullCommandAndProxyTemplates() throws Exception {
-        MockMvc mockMvc = mvc(new LegacyConfig.AgentAuth(false, ""), auth(true));
+        MockMvc mockMvc = mvc(new ServerConfig.AgentAuth(false, ""), auth(true));
         String body = mockMvc.perform(get("/api/v1/install-info").header("Host", "srv.example:8080"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.serverURL").value("http://srv.example:8080"))
@@ -77,7 +77,7 @@ class SystemControllerTest {
 
     @Test
     void installInfoAppendsSecretAndRespectsForwardedHeaders() throws Exception {
-        MockMvc mockMvc = mvc(new LegacyConfig.AgentAuth(true, "agent-secret"), auth(true));
+        MockMvc mockMvc = mvc(new ServerConfig.AgentAuth(true, "agent-secret"), auth(true));
         mockMvc.perform(get("/api/v1/install-info")
                         .header("Host", "internal:8080")
                         .header("X-Forwarded-Proto", "https")
@@ -94,13 +94,13 @@ class SystemControllerTest {
 
     @Test
     void agentCheckReturnsAuthEnabledStateAndValidatesSecret() throws Exception {
-        mvc(new LegacyConfig.AgentAuth(false, ""), auth(false))
+        mvc(new ServerConfig.AgentAuth(false, ""), auth(false))
                 .perform(get("/api/v1/agent/check"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true))
                 .andExpect(jsonPath("$.authEnabled").value(false));
 
-        MockMvc enabled = mvc(new LegacyConfig.AgentAuth(true, "agent-secret"), auth(true));
+        MockMvc enabled = mvc(new ServerConfig.AgentAuth(true, "agent-secret"), auth(true));
         enabled.perform(get("/api/v1/agent/check"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error").value("secret mismatch"));

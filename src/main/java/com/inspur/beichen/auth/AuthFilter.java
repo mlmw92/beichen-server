@@ -26,7 +26,7 @@ public class AuthFilter extends OncePerRequestFilter {
 
     /**
      * 认证未启用时注入 superAdmin 并放行；公开路径直接放行；
-     * 其余请求依次从 Authorization Bearer 与 yingzhao_token Cookie 取令牌校验，
+     * 其余请求依次从 Authorization Bearer 与 beichen_token Cookie 取令牌校验，
      * 失败返回 401 JSON。
      */
     @Override
@@ -44,7 +44,7 @@ public class AuthFilter extends OncePerRequestFilter {
             Cookie[] cookies = request.getCookies();
             if (cookies != null) {
                 for (Cookie c : cookies) {
-                    if ("yingzhao_token".equals(c.getName())) {
+                    if ("beichen_token".equals(c.getName())) {
                         token = c.getValue();
                         break;
                     }

@@ -1,6 +1,6 @@
 package com.inspur.beichen.auth;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -21,22 +21,22 @@ class AuthControllerTest {
     @TestConfiguration
     static class TestBeans {
         @Bean
-        LegacyConfig legacyConfig() {
-            return new LegacyConfig(":0",
-                    new LegacyConfig.Tsdb("victoriametrics", "http://127.0.0.1:8428", "http://127.0.0.1:8428",
+        ServerConfig legacyConfig() {
+            return new ServerConfig(
+                    new ServerConfig.Tsdb("victoriametrics", "http://127.0.0.1:8428", "http://127.0.0.1:8428",
                             "/api/v1/write", "/api/v1/query", "/api/v1/query_range", 10, 30),
-                    new LegacyConfig.Database("mysql", "jdbc:h2:mem:auth", 4, 2, 60, ""),
-                    new LegacyConfig.Auth(true, "admin", Sm3Password.hash("secret"), "test-secret"),
-                    new LegacyConfig.AgentAuth(false, ""));
+                    new ServerConfig.Database("mysql", "jdbc:h2:mem:auth", 4, 2, 60, ""),
+                    new ServerConfig.Auth(true, "admin", Sm3Password.hash("secret"), "test-secret"),
+                    new ServerConfig.AgentAuth(false, ""));
         }
 
         @Bean
-        TokenService tokenService(LegacyConfig cfg) {
+        TokenService tokenService(ServerConfig cfg) {
             return new TokenService(cfg.auth().secret());
         }
 
         @Bean
-        AuthService authService(LegacyConfig cfg, TokenService tokens) {
+        AuthService authService(ServerConfig cfg, TokenService tokens) {
             return new AuthService(cfg.auth(), tokens);
         }
     }
@@ -53,7 +53,7 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.authEnabled").value(true))
                 .andExpect(jsonPath("$.username").value("admin"))
                 .andExpect(jsonPath("$.token").isString())
-                .andExpect(cookie().exists("yingzhao_token"));
+                .andExpect(cookie().exists("beichen_token"));
     }
 
     @Test

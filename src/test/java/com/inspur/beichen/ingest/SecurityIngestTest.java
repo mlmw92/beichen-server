@@ -2,7 +2,7 @@ package com.inspur.beichen.ingest;
 
 import com.inspur.beichen.TestDb;
 import com.inspur.beichen.alert.SecurityEventQueue;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.node.NodeRegistry;
@@ -47,7 +47,7 @@ class SecurityIngestTest {
             @Override public void flushHeartbeats(List<Heartbeat> states) { }
         });
         queue = new SecurityEventQueue();
-        AgentAuth auth = new AgentAuth(new LegacyConfig.AgentAuth(true, "agent-secret"));
+        AgentAuth auth = new AgentAuth(new ServerConfig.AgentAuth(true, "agent-secret"));
         RemoteWriteClient writer = new RemoteWriteClient("http://127.0.0.1:1", "/api/v1/write", 1) {
             @Override
             public void write(List<Metric> metrics) {

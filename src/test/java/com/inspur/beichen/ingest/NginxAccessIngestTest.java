@@ -1,6 +1,6 @@
 package com.inspur.beichen.ingest;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.metrics.RemoteWriteClient;
 import com.inspur.beichen.nginxaccess.Geo;
 import com.inspur.beichen.nginxaccess.GeoDb;
@@ -31,7 +31,7 @@ class NginxAccessIngestTest {
             public void write(List<Metric> metrics) {
             }
         };
-        AgentAuth auth = new AgentAuth(new LegacyConfig.AgentAuth(false, ""));
+        AgentAuth auth = new AgentAuth(new ServerConfig.AgentAuth(false, ""));
         IngestController controller = new IngestController(auth, nodes, new MetricEnricher(), writer);
         NginxAccessWindow window = new NginxAccessWindow(new Geo(new GeoDb("")), Duration.ofHours(1));
         controller.setNginxAccessWindow(window);

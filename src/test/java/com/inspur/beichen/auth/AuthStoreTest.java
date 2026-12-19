@@ -1,7 +1,7 @@
 package com.inspur.beichen.auth;
 
 import com.inspur.beichen.TestDb;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.configdoc.KeyMaterial;
@@ -144,12 +144,12 @@ class AuthStoreTest {
         return new AuthStore(new ConfigDocumentStore(jdbc), new KeyMaterial(config()), config());
     }
 
-    private static LegacyConfig config() {
-        return new LegacyConfig(":18080",
-                new LegacyConfig.Tsdb("victoriametrics", "http://127.0.0.1:8428", "http://127.0.0.1:8428",
+    private static ServerConfig config() {
+        return new ServerConfig(
+                new ServerConfig.Tsdb("victoriametrics", "http://127.0.0.1:8428", "http://127.0.0.1:8428",
                         "/api/v1/write", "/api/v1/query", "/api/v1/query_range", 10, 30),
-                new LegacyConfig.Database("mysql", "jdbc:h2:mem:x", 2, 1, 1800, ""),
-                new LegacyConfig.Auth(true, "admin", "admin", "secret"),
-                new LegacyConfig.AgentAuth(false, ""));
+                new ServerConfig.Database("mysql", "jdbc:h2:mem:x", 2, 1, 1800, ""),
+                new ServerConfig.Auth(true, "admin", "admin", "secret"),
+                new ServerConfig.AgentAuth(false, ""));
     }
 }

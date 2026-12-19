@@ -2,7 +2,7 @@ package com.inspur.beichen.log;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,7 +41,7 @@ class VictoriaLogsClientTest {
             }
         });
         server.start();
-        client = new VictoriaLogsClient(new LegacyConfig.LogVictoriaLogs(
+        client = new VictoriaLogsClient(new ServerConfig.LogVictoriaLogs(
                 "http://127.0.0.1:" + server.getAddress().getPort(), 5, 5, 1 << 20, 1 << 20));
     }
 

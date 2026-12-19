@@ -1,6 +1,6 @@
 package com.inspur.beichen.web;
 
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.context.annotation.Configuration;
@@ -74,7 +74,7 @@ class WebUiConfigTest {
     @Test
     void rootPathServesIndexThroughMvc(@TempDir Path dir) throws Exception {
         Files.writeString(dir.resolve("index.html"), "<html>ok</html>");
-        LegacyConfig cfg = new LegacyConfig(null, null, null, null, null, null, null, dir.toString(), 0);
+        ServerConfig cfg = new ServerConfig(null, null, null, null, null, null, dir.toString(), 0);
 
         AnnotationConfigWebApplicationContext ctx = new AnnotationConfigWebApplicationContext();
         WebMvcTestSupport.legacyConfig = cfg;
@@ -98,10 +98,10 @@ class WebUiConfigTest {
     @EnableWebMvc
     static class WebMvcTestSupport {
 
-        static LegacyConfig legacyConfig;
+        static ServerConfig legacyConfig;
 
         @org.springframework.context.annotation.Bean
-        LegacyConfig legacyConfig() {
+        ServerConfig legacyConfig() {
             return legacyConfig;
         }
 

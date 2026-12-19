@@ -11,5 +11,53 @@ spring:
 server:
   port: ${BEICHEN_PORT:18080}
   shutdown: graceful
+
+# 北辰 Server 业务配置：所有项均可在外部 application.yml 或环境变量中覆盖
 beichen:
-  config-file: ${BEICHEN_CONFIG:./server.yaml}
+  tsdb:
+    backend: ${BEICHEN_TSDB_BACKEND:victoriametrics}
+    addr: ${BEICHEN_TSDB_ADDR:http://127.0.0.1:8428}
+    query-addr: ${BEICHEN_TSDB_QUERY_ADDR:}
+    write-path: /api/v1/write
+    query-path: /api/v1/query
+    query-range-path: /api/v1/query_range
+    write-timeout: 10
+    query-timeout: 30
+  database:
+    driver: ${BEICHEN_DB_DRIVER:mysql}
+    dsn: ${BEICHEN_DB_DSN:}
+    max-open-conns: 20
+    max-idle-conns: 10
+    conn-max-lifetime-seconds: 1800
+    master-key-file: ${BEICHEN_MASTER_KEY_FILE:}
+  auth:
+    enabled: ${BEICHEN_AUTH_ENABLED:false}
+    username: ${BEICHEN_AUTH_USERNAME:}
+    password: ${BEICHEN_AUTH_PASSWORD:}
+    secret: ${BEICHEN_AUTH_SECRET:}
+  agent-auth:
+    enabled: ${BEICHEN_AGENT_AUTH_ENABLED:false}
+    secret: ${BEICHEN_AGENT_AUTH_SECRET:}
+  log-victoria-logs:
+    addr: ${BEICHEN_LOG_ADDR:}
+    write-timeout: 10
+    query-timeout: 30
+    max-body-bytes: 4194304
+    upload-rate-bps: 1048576
+  audit-key-file: ${BEICHEN_AUDIT_KEY_FILE:/etc/monitor-server/audit.key}
+  web-dir: ${BEICHEN_WEB_DIR:}
+  offline-timeout: 60
+  agent-bin-dir: ${BEICHEN_AGENT_BIN_DIR:./dist}
+  agent-script-path: ${BEICHEN_AGENT_SCRIPT_PATH:./deploy/agent-install.sh}
+  data-dir: ${BEICHEN_DATA_DIR:/var/lib/monitor-server}
+  report-dir: ${BEICHEN_REPORT_DIR:}
+  geoip-file: ${BEICHEN_GEOIP_FILE:}
+  # 升级前备份的外部配置文件路径
+  self-config-path: ${BEICHEN_SELF_CONFIG_PATH:/etc/monitor-server/application.yml}
+  upgrade:
+    enabled: ${BEICHEN_UPGRADE_ENABLED:true}
+    dir: ${BEICHEN_UPGRADE_DIR:}
+    bin-dir: ${BEICHEN_UPGRADE_BIN_DIR:/usr/local/bin}
+    backup-keep: 3
+    use-systemd: true
+    service: monitor-server.service

@@ -5,7 +5,7 @@ import com.inspur.beichen.asset.Asset;
 import com.inspur.beichen.asset.AssetStore;
 import com.inspur.beichen.auth.AuthPrincipal;
 import com.inspur.beichen.auth.Scope;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.ingest.ReportPayload;
 import com.inspur.beichen.node.NodeRegistry;
 import com.inspur.beichen.node.NodeStore;
@@ -108,7 +108,7 @@ class LogQueryControllerTest {
     @Test
     void backendResponseUsesGoShapeAndReportsProbeFailure() {
         Map<String, Object> info = new VictoriaLogsClient(
-                new LegacyConfig.LogVictoriaLogs("http://127.0.0.1:1", 1, 1, 4096, 1024)).backendInfo();
+                new ServerConfig.LogVictoriaLogs("http://127.0.0.1:1", 1, 1, 4096, 1024)).backendInfo();
 
         assertEquals("victorialogs", info.get("backend"));
         @SuppressWarnings("unchecked")

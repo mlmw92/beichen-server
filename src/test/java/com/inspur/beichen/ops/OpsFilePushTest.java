@@ -12,7 +12,7 @@ import com.inspur.beichen.approval.ApprovalStore;
 import com.inspur.beichen.audit.AuditStore;
 import com.inspur.beichen.auth.AuthPrincipal;
 import com.inspur.beichen.auth.Scope;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.configdoc.ConfigDocumentPersister;
 import com.inspur.beichen.configdoc.ConfigDocumentStore;
 import com.inspur.beichen.ingest.AgentAuth;
@@ -221,7 +221,7 @@ class OpsFilePushTest {
         ops.create("h1", "file.push",
                 Map.of("path", "/opt/app/conf/app.conf", "fileId", rec.ref()),
                 "ops1", "10.0.0.1", "改端口");
-        AgentAuth auth = new AgentAuth(new LegacyConfig.AgentAuth(false, ""));
+        AgentAuth auth = new AgentAuth(new ServerConfig.AgentAuth(false, ""));
         RemoteWriteClient writer = new RemoteWriteClient("http://127.0.0.1:1", "/api/v1/write", 1) {
             @Override
             public void write(List<Metric> metrics) {

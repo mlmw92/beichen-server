@@ -82,7 +82,7 @@ public class UpgradeManager {
      * @param useSystemd        是否允许通过 systemctl 重启服务
      * @param service           systemd 服务名
      * @param currentVersion    当前运行版本，用于上传/应用时的版本比较
-     * @param serverConfigPath  升级前需要备份的 server.yaml 路径
+     * @param serverConfigPath  升级前需要备份的 application.yml 路径
      * @param extraConfigPaths  额外需要备份的配置文件路径
      */
     public record Config(
@@ -499,7 +499,7 @@ public class UpgradeManager {
             boolean webApplied = false;
             List<String> applyErrors = new ArrayList<>();
 
-            // 0) 升级前备份配置文件（server.yaml 与额外配置），备份失败记入错误但不中断后续替换
+            // 0) 升级前备份配置文件（application.yml 与额外配置），备份失败记入错误但不中断后续替换
             try {
                 backupConfigs(backupDir.resolve("configs"), version, applyErrors);
             } catch (IOException e) {
@@ -1062,7 +1062,7 @@ public class UpgradeManager {
     }
 
     /**
-     * 备份 server.yaml 与额外配置文件到本次备份目录，文件名附加目标版本与时间戳。
+     * 备份 application.yml 与额外配置文件到本次备份目录，文件名附加目标版本与时间戳。
      * 单个配置备份失败写入 applyErrors（触发应用失败与回滚），不直接抛出。
      */
     private void backupConfigs(Path dir, String version, List<String> applyErrors) throws IOException {

@@ -1,7 +1,7 @@
 package com.inspur.beichen.log;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.inspur.beichen.config.LegacyConfig;
+import com.inspur.beichen.config.ServerConfig;
 import com.inspur.beichen.ingest.AgentAuth;
 import com.inspur.beichen.node.Node;
 import com.inspur.beichen.node.NodeRegistry;
@@ -30,11 +30,11 @@ public class LogIngestController {
     /** 上传限流器。 */
     private final LogRateLimiter limiter;
     /** 日志后端配置。 */
-    private final LegacyConfig.LogVictoriaLogs cfg;
+    private final ServerConfig.LogVictoriaLogs cfg;
 
     /** 构造器，注入 Agent 鉴权、日志客户端、节点注册表、限流器与日志后端配置。 */
     public LogIngestController(AgentAuth agentAuth, VictoriaLogsClient logs,
-                               NodeRegistry nodes, LogRateLimiter limiter, LegacyConfig cfg) {
+                               NodeRegistry nodes, LogRateLimiter limiter, ServerConfig cfg) {
         this.agentAuth = agentAuth;
         this.logs = logs;
         this.nodes = nodes;
