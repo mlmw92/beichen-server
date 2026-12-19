@@ -3,6 +3,7 @@ package com.inspur.beichen.web;
 import com.inspur.beichen.config.ServerConfig;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.CacheControl;
 import org.springframework.core.io.Resource;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
 import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
@@ -38,6 +39,9 @@ public class WebUiConfig implements WebMvcConfigurer {
         }
         registry.addResourceHandler("/**")
                 .addResourceLocations(location)
+                // 前端每次发版都会替换 index.html 与带哈希的资源名，要求浏览器回源校验，
+                // 避免部署后仍展示旧页面（内容未变时由 Last-Modified 走 304）。
+                .setCacheControl(CacheControl.noCache())
                 .resourceChain(true)
                 .addResolver(new PathResourceResolver() {
                     /** 资源不存在时尝试 SPA 回退到 index.html。 */
