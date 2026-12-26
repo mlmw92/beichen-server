@@ -95,6 +95,88 @@ class HostControllerTest {
         assertTrue(metrics.containsKey("h1"));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void overviewListsAllVisibleInstancesWithoutMixingGroupsOrProxyNodes() {
+        reportInstances("h1", "collect");
+        reportInstances("h2", "collect");
+        reportInstances("proxy", "hub");
+        AuthPrincipal restricted = new AuthPrincipal("alice", "Alice", List.of(), List.of(),
+                Scope.restricted(List.of("g1")), 0);
+
+        // 实例组装后返回 Map 结构（快照元信息 + 指标字段），实例数量与权限范围保持原契约。
+        List<Map<String, Object>> all = (List<Map<String, Object>>) controller
+                .middleware("redis", null, null, null).get("instances");
+        assertEquals(2, all.size());
+        List<Map<String, Object>> rAll = (List<Map<String, Object>>) controller
+                .middleware("redis", null, null, restricted).get("instances");
+        assertEquals(1, rAll.size());
+
+        Map<String, Object> dockerBody = (Map<String, Object>) controller.dockerContainers(null, null, restricted);
+        assertEquals(1, ((List<?>) dockerBody.get("containers")).size());
+        assertNotNull(dockerBody.get("hosts"), "Docker 接口需同时返回 daemon 主机聚合 hosts");
+
+        assertEquals(1, ((List<?>) controller.middleware("redis", null, "h2", null).get("instances")).size());
+        assertEquals(List.of(), controller.middleware("redis", "h2", null, restricted).get("instances"));
+        assertEquals(List.of(), ((Map<?, ?>) controller.dockerContainers("missing", null, null)).get("containers"));
+        assertEquals(List.of(), ((Map<?, ?>) controller.dockerContainers("missing", null, null)).get("hosts"));
+        assertEquals(List.of(), controller.middleware("redis", "", null, null).get("instances"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void middlewareEnrichesInstancesFromTimeSeriesAndScopesByGroup() {
+        ReportPayload p1 = new ReportPayload();
+        p1.node = "h1";
+        p1.group = "g1";
+        ReportPayload.MySQLInstance m1 = new ReportPayload.MySQLInstance();
+        m1.instance = "db1:3306";
+        m1.node = "h1";
+        m1.up = true;
+        p1.mysqlInstances = List.of(m1);
+        nodes.register(p1);
+
+        ReportPayload p2 = new ReportPayload();
+        p2.node = "h2";
+        p2.group = "g2";
+        ReportPayload.MySQLInstance m2 = new ReportPayload.MySQLInstance();
+        m2.instance = "db2:3306";
+        m2.node = "h2";
+        m2.up = true;
+        p2.mysqlInstances = List.of(m2);
+        nodes.register(p2);
+
+        when(vm.queryInstant(any(), eq("mysql_queries_per_sec"), any())).thenReturn(List.of(
+                new Series(Map.of("node", "h1", "instance", "db1:3306"), List.of(new Point(1_765_584_000_000L, 66.6))),
+                new Series(Map.of("node", "h2", "instance", "db2:3306"), List.of(new Point(1_765_584_000_000L, 99)))));
+
+        AuthPrincipal restricted = new AuthPrincipal("alice", "Alice", List.of(), List.of(),
+                Scope.restricted(List.of("g1")), 0);
+        Map<String, Object> body = controller.middleware("mysql", null, null, restricted);
+        List<Map<String, Object>> list = (List<Map<String, Object>>) body.get("instances");
+        assertEquals(1, list.size());
+        assertEquals("db1:3306", list.get(0).get("instance"));
+        assertEquals(66.6, ((Number) list.get(0).get("queriesPerSec")).doubleValue(), 0.001);
+        assertNotNull(body.get("clusters"), "MySQL 实例接口需返回 clusters 健康摘要");
+    }
+
+    /** 注册一份同时包含 Redis 和 Docker 快照的上报，沿用现有节点的分组。 */
+    private ReportPayload reportInstances(String name, String mode) {
+        ReportPayload report = new ReportPayload();
+        report.node = name;
+        report.mode = mode;
+        ReportPayload.RedisInstance ri = new ReportPayload.RedisInstance();
+        ri.instance = "127.0.0.1:6379";
+        ri.node = name;
+        report.redisInstances = List.of(ri);
+        ReportPayload.DockerInstance di = new ReportPayload.DockerInstance();
+        di.instance = "abc123";
+        di.node = name;
+        report.dockerInstances = List.of(di);
+        nodes.register(report);
+        return report;
+    }
+
     private void series(String metric, String node, double value) {
         @SuppressWarnings("unchecked")
         List<Series> existing = (List<Series>) mockList(metric);

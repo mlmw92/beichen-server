@@ -257,7 +257,7 @@ BASE=http://127.0.0.1:18080 AGENT_SECRET=agent-secret bash scripts/smoke.sh
 | `/api/v1/dialtest/**` | 服务拨测任务与最新结果 |
 | `/api/v1/security/**` | 安全监测、基线、护栏风险与合规导出 |
 | `/api/v1/container/docker/**`、`/api/v1/container/k8s/**` | Docker 与 Kubernetes 管理面 |
-| `/api/v1/middleware/**`、`/api/v1/host` 相关 | 中间件视图、实例与 Nginx 访问分析 |
+| `/api/v1/middleware/**`、`/api/v1/host` 相关 | 中间件视图、实例与 Nginx 访问分析。通用实例查询和 Docker 容器列表未传 `hostname`、`node` 时汇总当前用户可见的主机；指定节点时仅查询该节点，不匹配则返回空列表。 |
 | `/api/v1/dashboards/**`、`/api/v1/screen/**`、`/api/v1/ui/**`、`/api/v1/workbench/**` | 仪表盘、大屏、界面设置与值班台 |
 | `/api/v1/system/**`、`/api/v1/self/status` | 系统设置、数据保留、自监控与升级 |
 | `/api/v1/ai/**` | AI 配置、连通性测试、健康分析与问答 |

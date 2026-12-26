@@ -32,11 +32,14 @@ public class HostController {
     private final NodeRegistry nodes;
     /** 时序库查询客户端。 */
     private final VmQueryClient vm;
+    /** 中间件实例指标组装器：把快照元信息与 VictoriaMetrics 最新指标合并。 */
+    private final MiddlewareInstanceAssembler middlewareInstances;
 
     /** 创建 HostController 实例，接收NodeRegistry、VmQueryClient。 */
     public HostController(NodeRegistry nodes, VmQueryClient vm) {
         this.nodes = nodes;
         this.vm = vm;
+        this.middlewareInstances = new MiddlewareInstanceAssembler(nodes, vm);
     }
 
     /**
@@ -214,27 +217,115 @@ public class HostController {
         return body;
     }
 
-    /** 按中间件类型查询节点上报的实例列表。 */
+    /**
+     * 按中间件类型查询实例列表：返回快照元信息与时序库最新性能指标合并后的结果。
+     * MySQL 额外返回 clusters 集群健康摘要；K8s 实际由 K8sInstancesController 处理。
+     */
     @GetMapping("/api/v1/middleware/{type}/instances")
     @RequirePermission("middleware:read")
-    public Object middleware(@PathVariable String type,
-                             @RequestParam(required = false) String hostname,
-                             @RequestParam(required = false) String node,
-                             @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal p) {
-        String n = first(hostname, node);
-        ReportPayload payload = visiblePayload(n, p);
-        return Map.of("instances", instances(payload, type));
+    public Map<String, Object> middleware(@PathVariable String type,
+                                          @RequestParam(required = false) String hostname,
+                                          @RequestParam(required = false) String node,
+                                          @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal p) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (!MiddlewareTypes.known(type) || "k8s".equals(type)) {
+            body.put("instances", visibleInstances(type, hostname, node, p));
+            return body;
+        }
+        List<Map<String, Object>> list = assembleSnapshots(type, hostname, node, p);
+        body.put("instances", list);
+        if ("mysql".equals(type)) {
+            body.put("clusters", middlewareInstances.mysqlClusters(list));
+        }
+        return body;
     }
 
-    /** 查询节点 Docker 容器列表（兼容旧接口路径）。 */
+    /** 查询 Docker 容器与 daemon 主机聚合列表（返回 containers 与 hosts，权限过滤规则与实例列表一致）。 */
     @GetMapping("/api/v1/middleware/docker/containers")
     @RequirePermission("middleware:read")
-    public Object dockerContainers(@RequestParam(required = false) String hostname,
-                                   @RequestParam(required = false) String node,
-                                   @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal p) {
-        String n = first(hostname, node);
-        ReportPayload payload = visiblePayload(n, p);
-        return Map.of("containers", instances(payload, "docker"));
+    public Map<String, Object> dockerContainers(@RequestParam(required = false) String hostname,
+                                                @RequestParam(required = false) String node,
+                                                @RequestAttribute(value = AuthFilter.PRINCIPAL_ATTR, required = false) AuthPrincipal p) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("containers", assembleSnapshots("docker", hostname, node, p));
+        body.put("hosts", middlewareInstances.dockerHosts(visibleHostnames(hostname, node, p)));
+        return body;
+    }
+
+    /** 收集可见快照中的指定类型实例，并调用组装器合并时序指标。 */
+    private List<Map<String, Object>> assembleSnapshots(String type, String hostname, String node, AuthPrincipal p) {
+        List<MiddlewareInstanceAssembler.HostSnapshot> snapshots = new ArrayList<>();
+        if (hostname != null || node != null) {
+            Node host = visibleHost(first(hostname, node), p);
+            if (host == null) {
+                return List.of();
+            }
+            addSnapshots(snapshots, host, nodes.lastPayload(host.hostname), type);
+        } else {
+            for (Node host : nodes.listHostNodes()) {
+                if (p != null && !p.canAccessNode(host.hostname, host.group)) {
+                    continue;
+                }
+                addSnapshots(snapshots, host, nodes.lastPayload(host.hostname), type);
+            }
+        }
+        return middlewareInstances.assemble(type, snapshots);
+    }
+
+    /** 把单台主机的快照中指定类型实例追加到待组装列表。 */
+    private void addSnapshots(List<MiddlewareInstanceAssembler.HostSnapshot> out, Node host,
+                              ReportPayload payload, String type) {
+        for (Object item : instances(payload, type)) {
+            if (item == null) {
+                continue;
+            }
+            out.add(new MiddlewareInstanceAssembler.HostSnapshot(host, middlewareInstances.toMap(item)));
+        }
+    }
+
+    /** 返回当前主体可见的主机名集合（供 Docker daemon 主机聚合过滤范围外节点）。 */
+    private Set<String> visibleHostnames(String hostname, String node, AuthPrincipal p) {
+        if (hostname != null || node != null) {
+            Node host = visibleHost(first(hostname, node), p);
+            return host == null ? Set.of() : Set.of(host.hostname);
+        }
+        Set<String> out = new HashSet<>();
+        for (Node host : nodes.listHostNodes()) {
+            if (p == null || p.canAccessNode(host.hostname, host.group)) {
+                out.add(host.hostname);
+            }
+        }
+        return out;
+    }
+
+    /** 按指定主机名解析可见节点：不存在或无分组权限返回 null，不回退全量。 */
+    private Node visibleHost(String node, AuthPrincipal p) {
+        if (node == null || node.isBlank()) {
+            return null;
+        }
+        Node n = nodes.get(node).orElse(null);
+        if (n == null) {
+            return null;
+        }
+        if (p != null && !p.isGlobal() && !p.canAccessGroup(n.group)) {
+            return null;
+        }
+        return n;
+    }
+
+    /** 仅在没有指定节点时汇总可见主机；空参数、未知节点或无权访问均不能回退到全量查询。 */
+    private List<?> visibleInstances(String type, String hostname, String node, AuthPrincipal principal) {
+        if (hostname != null || node != null) {
+            return instances(visiblePayload(first(hostname, node), principal), type);
+        }
+        List<Object> result = new ArrayList<>();
+        for (Node host : nodes.listHostNodes()) {
+            if (principal != null && !principal.canAccessNode(host.hostname, host.group)) {
+                continue;
+            }
+            result.addAll(instances(nodes.lastPayload(host.hostname), type));
+        }
+        return result;
     }
 
     /** 统计各中间件类型在可见节点上的实例总数。 */
